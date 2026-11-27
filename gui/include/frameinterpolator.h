@@ -38,7 +38,7 @@ public:
     // (mapped) by the caller and must stay mapped while midFrame() is in use
     // and until the next call. Returns true if a mid frame between `a` and `b`
     // was produced (see midFrame()).
-    bool interpolate(const struct pl_frame *a, const struct pl_frame *b, int count = 1);
+    bool interpolate(const struct pl_frame *a, const struct pl_frame *b, int count = 1, bool throughput = false);
     static bool supportsHdr(const struct pl_frame &frame);
     int generatedCount() const { return generated_count; }
 
@@ -89,8 +89,8 @@ private:
     void destroyResources();
     bool runLuma(const struct pl_frame *frame, int slot);
     bool runOpticalFlow(int cur_slot);
-    bool runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int count);
-    bool synthesize(const struct pl_frame *a, const struct pl_frame *b, int output, float phase);
+    bool runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int count, bool throughput);
+    bool synthesize(const struct pl_frame *a, const struct pl_frame *b, int output, float phase, bool throughput = false);
     bool ensureOutput(const struct pl_frame *frame, int output);
     void pollTimers();
     void pollQuality();

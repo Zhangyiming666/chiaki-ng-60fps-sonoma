@@ -6686,9 +6686,8 @@ void QmlMainWindow::fgReset()
     pl_unmap_avframe(gpu, &fg_pending_real);
     fg_pending_real = {};
     fg_has_pending_real = false;
-    fg_outputs = fg_output_index = fg_fourx_cooldown = 0;
+    fg_outputs = fg_output_index = 0;
     fg_output_step_us = 0;
-    fg_native60_cooldown = fg_native60_overruns = 0;
     av_frame_free(&fg_previous_input);
     fg_source_rate.reset(stream_configured_frame_interval_ms < 21.0 ? 60 : 30);
     fg_input_fps.store(0.0);
@@ -6752,7 +6751,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
 
     const qint64 interval_us = static_cast<qint64>(fg_interval_ms * 1000.0);
     qint64 due = now_us + fg_buffer_us;
-    if (!fg_low_latency && fg_last_due_us > 0)
+    if (!fg_low_latency && fg_target_fps != 120 && fg_last_due_us > 0)
         due = qMax(due, fg_last_due_us + interval_us * 3 / 4);
     if (due > now_us + fg_buffer_us + interval_us) {
         // Fell too far behind (burst after a long stall): drop what is queued
@@ -6764,7 +6763,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_queue.clear();
         due = now_us + fg_buffer_us;
     }
-    while (fg_queue.size() >= (fg_low_latency ? 1u : 3u)) {
+    while (fg_queue.size() >= ((fg_low_latency || fg_target_fps == 120) ? 1u : 3u)) {
         pl_unmap_avframe(placeboGpu(), &fg_queue.front().frame);
         fg_queue.pop_front();
         fg_stat_skipped++;
@@ -6774,45 +6773,43 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
     fg_queue_peak = std::max(fg_queue_peak, fg_queue.size());
 }
 
-bool QmlMainWindow::fgProcessDue(qint64 now_us, bool displayFourX)
+bool QmlMainWindow::fgProcessDue(qint64 now_us)
 {
     // With VSync (FIFO) every present holds the screen for a full refresh, so
     // two images in one render would hide the first: advance one image per
     // render and come back right away for the next one.
-    const bool one_per_render = present_vsync_enabled || fg_low_latency || fg_target_fps == 120;
+    const bool throughput120 = fg_target_fps == 120;
+    // The depth-one FIFO already paces presentation. Avoid a second timer
+    // between ready images at 120; immediate-mode still needs a software clock.
+    const bool fifo_paces_phases = throughput120 && present_vsync_enabled;
+    const bool one_per_render = present_vsync_enabled || fg_low_latency || throughput120;
     bool advanced = false;
     constexpr qint64 slack_us = 1000; // timers fire up to ~1 ms early/late
     const int source_fps = fg_source_override ? fg_source_override : fg_source_rate.rate();
     const qint64 half_us = 500000 / source_fps;
     for (;;) {
+        if (advanced && one_per_render)
+            break;
         if (fg_has_pending_real) {
-            const bool newer = !fg_queue.empty() && (fg_low_latency || fg_outputs == 3);
-            if (!FrameGenDeadline::realIsDue(now_us, fg_real_due_us, slack_us, newer)) {
-                const int next_index = fg_output_index + 1;
+            const bool newer = !throughput120 && fg_low_latency && !fg_queue.empty();
+            const int next_index = fg_output_index + 1;
+            const bool keep_phase = FrameGenDeadline::finishPhases(fg_target_fps, next_index, fg_outputs);
+            if (keep_phase || (!fifo_paces_phases &&
+                !FrameGenDeadline::realIsDue(now_us, fg_real_due_us, slack_us, newer))) {
                 if (next_index >= fg_outputs)
                     break;
                 const qint64 slot_due = fg_real_due_us - (fg_outputs - next_index) * fg_output_step_us;
-                if (now_us + slack_us < slot_due)
+                if (!fifo_paces_phases && now_us + slack_us < slot_due)
                     break;
-                // Advance at most once per display slot and discard missed phases.
-                const qint64 late_slots = qMax<qint64>(0, (now_us - slot_due) / fg_output_step_us);
-                fg_output_index = qMin(fg_outputs - 1, next_index + static_cast<int>(late_slots));
-                fg_deadline_skips += fg_output_index - next_index;
-                if (late_slots && fg_outputs == 3)
-                    fg_fourx_cooldown = 45;
-                fg_shown_due_us = fg_real_due_us - (fg_outputs - fg_output_index) * fg_output_step_us;
+                fg_output_index = next_index;
+                fg_shown_due_us = slot_due;
                 meas_new_image = true;
                 fg_stat_mid++;
                 fg_win_mid++;
                 advanced = true;
                 break;
             }
-            const int missed = fg_outputs - fg_output_index - 1;
-            if (missed > 0) {
-                fg_deadline_skips += missed;
-                if (fg_outputs == 3)
-                    fg_fourx_cooldown = 45;
-            }
+            fg_deadline_skips += fg_outputs - next_index;
             pl_unmap_avframe(placeboGpu(), &fg_shown);
             fg_shown = fg_pending_real;
             fg_shown_pts = fg_pending_real_pts;
@@ -6834,14 +6831,12 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us, bool displayFourX)
         }
         if (fg_queue.empty() || now_us + slack_us < fg_queue.front().due_us)
             break;
-        if (advanced && one_per_render)
-            break;
         FgQueued next = fg_queue.front();
         fg_queue.pop_front();
         if (now_us - next.due_us > half_us)
             fg_stat_late++;
         const struct pl_frame *a = fg_shown.num_planes > 0 ? &fg_shown : nullptr;
-        const bool drain = fg_drain && a;
+        const bool drain = !throughput120 && fg_drain && a;
         const double stream_ms = 1000.0 / source_fps;
         const double pts_delta_ms = (next.pts - fg_shown_pts) * 1000.0;
         const bool discontinuity = next.recovered || (a &&
@@ -6849,44 +6844,25 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us, bool displayFourX)
         // Re-prime luma with the incoming real frame after recovery, a PTS gap,
         // or a FIFO drain. There is no usable midpoint for the skipped slot.
         const qint64 decision_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-        const qint64 phase_step_us = 1000000 / fg_target_fps;
-        const qint64 anchor_us = (fg_low_latency || fg_target_fps == 120)
+        qint64 anchor_us = fg_low_latency
             ? next.in_us + fg_buffer_us : qMax(next.due_us, now_us);
-        const bool cooling = fg_fourx_cooldown > 0;
-        if (cooling)
-            --fg_fourx_cooldown;
-        const bool protect_native60 = source_fps == 60 && fg_native60_cooldown > 0;
-        if (protect_native60)
-            --fg_native60_cooldown;
-        const int display_target = fg_target_fps == 120 && (!displayFourX || protect_native60)
-            ? 60 : fg_target_fps;
-        if (protect_native60 && fg_target_fps == 120)
-            ++fg_native60_fallbacks;
-        int count = FrameGenSourceRate::generated(source_fps, display_target, !cooling);
-        if (count == 3 && decision_us > anchor_us + phase_step_us / 2) {
-            count = 1;
-            fg_fourx_cooldown = 45;
-        }
-        if (source_fps == 30 && fg_target_fps == 120 && count == 1)
-            ++fg_p4_fallbacks;
-        // When four phases are not sustainable, a 30 FPS pair uses the 60 FPS spacing.
-        qint64 step_us = count == 3 ? phase_step_us : half_us;
+        const int count = FrameGenSourceRate::generated(source_fps, fg_target_fps, true);
+        qint64 step_us = count == 3 ? 1000000 / 120 : half_us;
         qint64 real_due_us = anchor_us + qMax(1, count) * step_us;
-        const bool require_deadline = fg_low_latency || fg_target_fps == 120;
+        const bool require_deadline = FrameGenDeadline::enforceCutoff(fg_target_fps, fg_low_latency);
         const qint64 compute_budget = qMin(fg_compute_budget_us, half_us - 3000);
         const bool late_before_compute = require_deadline && count > 0 && a && !drain && !discontinuity
             && !FrameGenDeadline::canStart(decision_us, real_due_us, compute_budget);
         const struct pl_frame *previous = drain || discontinuity || late_before_compute ? nullptr : a;
         bool midpoint = false;
         if (count > 0 && frame_interp)
-            midpoint = frame_interp->interpolate(previous, &next.frame, count);
+            midpoint = frame_interp->interpolate(previous, &next.frame, count, throughput120 && source_fps == 60);
         else if (frame_interp)
             frame_interp->reset();
         const int outputs = midpoint ? frame_interp->generatedCount() : 0;
         if (count == 3 && outputs == 1) {
             step_us = half_us;
             real_due_us = anchor_us + step_us;
-            fg_fourx_cooldown = 45;
             ++fg_p4_fallbacks;
         }
         const qint64 after_compute = static_cast<qint64>(chiaki_time_now_monotonic_us());
@@ -6895,13 +6871,14 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us, bool displayFourX)
         if (late_before_compute || late_after_compute)
             fg_deadline_skips += qMax(1, count);
         if (midpoint && !late_after_compute) {
+            if (throughput120) {
+                anchor_us = qMax(next.due_us, after_compute);
+                real_due_us = anchor_us + outputs * step_us;
+            }
             fg_outputs = outputs;
             fg_output_step_us = step_us;
-            fg_output_index = qBound(0, static_cast<int>((after_compute - anchor_us) / step_us), outputs - 1);
-            fg_deadline_skips += fg_output_index;
-            if (fg_output_index > 0 && outputs == 3)
-                fg_fourx_cooldown = 45;
-            fg_shown_due_us = anchor_us + fg_output_index * step_us;
+            fg_output_index = 0;
+            fg_shown_due_us = anchor_us;
             fg_pending_real = next.frame;
             fg_pending_real_in_us = next.in_us;
             fg_pending_real_pts = next.pts;
@@ -6937,7 +6914,8 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us, bool displayFourX)
     // Arm the next wake-up.
     qint64 next_due = 0;
     if (fg_has_pending_real)
-        next_due = fg_real_due_us - qMax(0, fg_outputs - fg_output_index - 1) * fg_output_step_us;
+        next_due = fifo_paces_phases ? now_us
+            : fg_real_due_us - qMax(0, fg_outputs - fg_output_index - 1) * fg_output_step_us;
     else if (!fg_queue.empty())
         next_due = fg_queue.front().due_us;
     // (A due frame held back by one_per_render needs a fresh wake-up even if
@@ -6969,7 +6947,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
             meas_deferred++;
     }
     meas_new_in_us = 0;
-    if (meas_new_image && frame_interp && present_vsync_enabled && fg_shown_due_us > 0 && present_us > fg_shown_due_us) {
+    if (meas_new_image && frame_interp && fg_target_fps != 120 && present_vsync_enabled && fg_shown_due_us > 0 && present_us > fg_shown_due_us) {
         // Normal lag (render + GPU + wait for vblank) is under a refresh; a
         // full FIFO adds one more. Drain one slot when it stays above ~1.1.
         const double slot_us = fg_output_step_us > 0 ? fg_output_step_us : 1000000.0 / fg_target_fps;
@@ -6981,17 +6959,6 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         }
     }
     if (meas_new_image) {
-        const int effective_source = fg_source_override ? fg_source_override : fg_source_rate.rate();
-        if (effective_source == 60 && fg_target_fps == 120 && fg_showing_mid && fg_has_pending_real) {
-            // Use observed submission delay as a feedback signal. Repeated
-            // overruns temporarily restore native 60 FPS before retrying.
-            const bool overrun = present_us + FrameGenDeadline::renderReserve >= fg_real_due_us;
-            fg_native60_overruns = overrun ? fg_native60_overruns + 1 : 0;
-            if (fg_native60_overruns >= 4) {
-                fg_native60_cooldown = 45;
-                fg_native60_overruns = 0;
-            }
-        }
         meas_new_image = false;
         if (meas_last_image_us > 0 && present_us > meas_last_image_us) {
             if (!fg_present_window_us)
@@ -7062,7 +7029,6 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
              << " target_fps=" << fg_target_fps << " source_cadence=" << (fg_source_override ? fg_source_override : fg_source_rate.rate())
              << " input_fps=" << fg_input_fps.load() << " unique_fps=" << fg_unique_fps.load()
              << " duplicates=" << fg_duplicates << " fourx_fallbacks=" << fg_p4_fallbacks
-             << " native60_fallbacks=" << fg_native60_fallbacks
              << " hdr_source=" << fg_hdr_input.load() << " hdr_swapchain=" << fg_hdr_output.load()
              << " queue_peak=" << fg_queue_peak << " deadline_skips=" << fg_deadline_skips
              << " low_latency=" << fg_low_latency << " presents=" << meas_presents << " presents_skipped=" << fg_presents_skipped;
@@ -7093,7 +7059,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     meas_deferred = 0;
     meas_presents = 0;
     fg_queue_peak = fg_queue.size();
-    fg_deadline_skips = fg_duplicates = fg_p4_fallbacks = fg_native60_fallbacks = 0;
+    fg_deadline_skips = fg_duplicates = fg_p4_fallbacks = 0;
     fg_presents_skipped = 0;
 }
 
@@ -7549,7 +7515,7 @@ void QmlMainWindow::render()
         if (frame_interp && (fg_shown.num_planes > 0 || !fg_queue.empty() || fg_has_pending_real)) {
             fg_active = true;
             const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-            fg_advanced = fgProcessDue(now_us, refresh_rate >= 110.0);
+            fg_advanced = fgProcessDue(now_us);
             fgLogStats(now_us);
         }
         // With VSync (FIFO) a present that brings no new image still takes a

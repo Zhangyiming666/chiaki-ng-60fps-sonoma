@@ -345,10 +345,6 @@ private:
     AVFrame *fg_previous_input = nullptr;
     int fg_output_index = 0;
     int fg_outputs = 0;
-    int fg_fourx_cooldown = 0;
-    int fg_native60_cooldown = 0;
-    int fg_native60_overruns = 0;
-    quint64 fg_native60_fallbacks = 0;
     qint64 fg_output_step_us = 0;
     quint64 fg_duplicates = 0;
     quint64 fg_input_count = 0;
@@ -407,7 +403,7 @@ private:
     quint64 meas_presents = 0;      // all presents in the window (new image or not)
     quint64 fg_presents_skipped = 0; // renders without a new image not presented (VSync)
     std::vector<float> meas_lat_ms, meas_gap_ms;
-    bool fgProcessDue(qint64 now_us, bool displayFourX); // true when the displayed image changed
+    bool fgProcessDue(qint64 now_us); // true when the displayed image changed
     void fgLogStats(qint64 now_us);
     void scheduleFrameGenTick(qint64 due_us); // any thread
     uint64_t ts_start = 0;

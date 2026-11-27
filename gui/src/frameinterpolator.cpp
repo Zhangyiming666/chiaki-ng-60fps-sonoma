@@ -415,23 +415,21 @@ vec4 pick_motion(vec2 x, vec2 inv)
     // The smooth (bilinear) motion wins unless a single block's motion is
     // clearly better; hard switches between blocks cause staircase edges.
     best_e -= 0.015;
+#if FG_THROUGHPUT
+    vec4 nearest = fr.y < 0.5 ? (fr.x < 0.5 ? m00 : m10) : (fr.x < 0.5 ? m01 : m11);
+    pe = pixel_err(x, nearest.xy, inv); e = pe + 0.5 * nearest.z;
+    if (e < best_e) { best_pe = pe; best = nearest.xy; }
+#else
     pe = pixel_err(x, m00.xy, inv); e = pe + (1.0 - phase) * m00.z; if (e < best_e) { best_e = e; best_pe = pe; best = m00.xy; }
     pe = pixel_err(x, m10.xy, inv); e = pe + (1.0 - phase) * m10.z; if (e < best_e) { best_e = e; best_pe = pe; best = m10.xy; }
     pe = pixel_err(x, m01.xy, inv); e = pe + (1.0 - phase) * m01.z; if (e < best_e) { best_e = e; best_pe = pe; best = m01.xy; }
     pe = pixel_err(x, m11.xy, inv); e = pe + (1.0 - phase) * m11.z; if (e < best_e) { best_e = e; best_pe = pe; best = m11.xy; }
+#endif
     // Static content (HUD, minimap) must not be dragged along with the scene.
     pe = pixel_err(x, vec2(0.0), inv);
     if (pe < 0.004 && best_pe > 0.04)
         return vec4(0.0, 0.0, pe, 0.0);
     return vec4(best, best_pe, mb.w);
-}
-
-// How much of the unwarped B frame to show instead of the interpolation.
-float fallback_weight(vec4 me)
-{
-    // Disabled: whole-frame fallback fired exactly during fast camera turns and
-    // turned them into 30 fps judder (user test 2026-11-20). Kept for tuning.
-    return 0.0 * texelFetch(frame_stats, ivec2(0), 0).x;
 }
 
 )";
@@ -446,9 +444,8 @@ const char *kMidYBody = R"(
     vec2 m = me.xy;
     float a = textureLod(src_a_y, (x - phase * m) * inv, 0.0).r;
     float b = textureLod(src_b_y, (x + (1.0 - phase) * m) * inv, 0.0).r;
-    float b0 = textureLod(src_b_y, x * inv, 0.0).r;
     float v = mix(mix(a, b, phase), phase < 0.5 ? a : b, ghost_guard(me.z));
-    imageStore(dst_y, p, vec4(mix(v, b0, fallback_weight(me))));
+    imageStore(dst_y, p, vec4(v));
 )";
 
 const char *kMidUVBody = R"(
@@ -463,9 +460,8 @@ const char *kMidUVBody = R"(
     vec2 m = me.xy;
     vec2 a = textureLod(src_a_uv, (x - phase * m) * inv, 0.0).rg;
     vec2 b = textureLod(src_b_uv, (x + (1.0 - phase) * m) * inv, 0.0).rg;
-    vec2 b0 = textureLod(src_b_uv, x * inv, 0.0).rg;
     vec2 v = mix(mix(a, b, phase), phase < 0.5 ? a : b, ghost_guard(me.z));
-    imageStore(dst_uv, p, vec4(mix(v, b0, fallback_weight(me)), 0.0, 1.0));
+    imageStore(dst_uv, p, vec4(v, 0.0, 1.0));
 )";
 
 
@@ -1291,7 +1287,7 @@ bool FrameInterpolator::runOpticalFlow(int cur_slot)
     return ok;
 }
 
-bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int count)
+bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int count, bool throughput)
 {
     const int cur = 1 - prev_slot;
     const pl_tex la = luma[prev_slot].tex, lb = luma[cur].tex;
@@ -1350,8 +1346,8 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
             return false;
     }
 
-    // Pass 1c: frame-level reliability (fraction of inconsistent blocks)
-    {
+    // Optional instrumentation. No production synthesis reads frame_stats.
+    if (stats_readable) {
         pl_shader sh = pl_dispatch_begin(dp);
         const struct pl_shader_desc descs[] = {
             sampled("motion_raw", motion, false),
@@ -1393,14 +1389,14 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
         generated_count = 3;
         return true;
     }
-    if (!synthesize(a, b, 0, 0.5f))
+    if (!synthesize(a, b, 0, 0.5f, throughput))
         return false;
     generated_count = 1;
     return true;
 }
 
 bool FrameInterpolator::synthesize(const struct pl_frame *a, const struct pl_frame *b,
-                                   int output, float phase)
+                                   int output, float phase, bool throughput)
 {
     const float full_a = a->repr.levels == PL_COLOR_LEVELS_FULL ? 1.0f : 0.0f;
     const float full_b = b->repr.levels == PL_COLOR_LEVELS_FULL ? 1.0f : 0.0f;
@@ -1414,14 +1410,14 @@ bool FrameInterpolator::synthesize(const struct pl_frame *a, const struct pl_fra
         {pl_var_vec2("chroma_a"), chroma_a, true},
         {pl_var_vec2("chroma_b"), chroma_b, true},
     };
-    const std::string hdr_header = hdr_output ? std::string(kPickHeader) + kHdrHeader : std::string();
+    const std::string shader_header = std::string(throughput ? "#define FG_THROUGHPUT 1\n" : "#define FG_THROUGHPUT 0\n")
+        + kPickHeader + (hdr_output ? kHdrHeader : "");
     // Pass 2/3: mid frame planes
     for (int plane = 0; plane < (hdr_output ? 1 : 2); plane++) {
         pl_shader sh = pl_dispatch_begin(dp);
         pl_tex dst = out_planes[output][plane];
         struct pl_shader_desc descs[7];
         int nd = 0;
-        descs[nd++] = sampled("frame_stats", frame_stats, false);
         descs[nd++] = sampled("src_a_y", a->planes[0].texture, true);
         descs[nd++] = sampled("src_b_y", b->planes[0].texture, true);
         descs[nd++] = sampled("motion", motion_smooth, false);
@@ -1438,7 +1434,7 @@ bool FrameInterpolator::synthesize(const struct pl_frame *a, const struct pl_fra
         }
         struct pl_custom_shader cs = {};
         cs.description = plane == 0 ? "framegen mid Y" : "framegen mid UV";
-        cs.header = hdr_output ? hdr_header.c_str() : kPickHeader;
+        cs.header = shader_header.c_str();
         cs.body = hdr_output ? kMidHdrBody : (plane == 0 ? kMidYBody : kMidUVBody);
         cs.variables = variables;
         cs.num_variables = hdr_output ? 5 : 1;
@@ -1618,7 +1614,7 @@ FrameInterpolator::GpuStats FrameInterpolator::takeGpuStats()
     return g;
 }
 
-bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_frame *b, int count)
+bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_frame *b, int count, bool throughput)
 {
     generated_count = 0;
     pollTimers();
@@ -1644,7 +1640,7 @@ bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_fr
     bool ok = b_acq && runLuma(b, slot) && (!compute_flow || runPyramid(slot));
     const bool luma_ok = ok;
     if (ok && use_a)
-        ok = a_acq && (compute_flow ? runComputeFlow(slot, count == 3) : runOpticalFlow(slot)) && runInterpolation(a, b, count);
+        ok = a_acq && (compute_flow ? runComputeFlow(slot, count == 3) : runOpticalFlow(slot)) && runInterpolation(a, b, count, throughput && quality == 2);
     if (a_acq && am->release)
         am->release(gpu, am);
     if (b_acq && bm->release)

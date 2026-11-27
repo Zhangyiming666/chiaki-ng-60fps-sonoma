@@ -1027,7 +1027,7 @@ DialogView {
                         readonly property var values: [0, 60, 120]
                         Layout.preferredWidth: 400
                         enabled: Chiaki.settings.rendererBackend == 0 && Chiaki.settings.directFrameMapping
-                        model: [qsTr("Off"), qsTr("60 FPS"), qsTr("120 FPS (Experimental)")]
+                        model: [qsTr("Off"), qsTr("60 FPS"), qsTr("120 FPS (Throughput)")]
                         currentIndex: values.indexOf(Chiaki.settings.frameGenTarget)
                         onActivated: (index) => {
                             if (values[index] === Chiaki.settings.frameGenTarget)
