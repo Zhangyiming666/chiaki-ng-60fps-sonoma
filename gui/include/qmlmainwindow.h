@@ -309,12 +309,20 @@ private:
     // deadline the mid frame (shown real frame -> this frame) is displayed,
     // half an interval later the frame itself.
     FrameInterpolator *frame_interp = nullptr;
-    struct FgQueued { struct pl_frame frame; qint64 due_us; qint64 in_us; };
+    struct FgQueued {
+        struct pl_frame frame;
+        qint64 due_us;
+        qint64 in_us;
+        double pts;
+        bool recovered;
+    };
     std::deque<FgQueued> fg_queue;
     struct pl_frame fg_shown = {};        // last real frame displayed (interpolation source)
     struct pl_frame fg_pending_real = {}; // frame whose mid is on screen, real still due
     bool fg_has_pending_real = false;
     qint64 fg_pending_real_in_us = 0;
+    double fg_pending_real_pts = 0.0;
+    double fg_shown_pts = 0.0;
     qint64 fg_real_due_us = 0;
     bool fg_showing_mid = false;
     qint64 fg_last_due_us = 0;
@@ -350,11 +358,15 @@ private:
     int fg_sw_slot = 0;
     void fgUpdateOverlayStats(qint64 now_us);
     void fgReset();
-    void fgPushFrame(const struct pl_frame &frame, qint64 now_us, qint64 in_us);
+    void fgPushFrame(const struct pl_frame &frame, qint64 now_us, qint64 in_us,
+                     double pts, bool recovered);
     // Measurement (Direct Mapping path, FG on and off): latency from decoded
     // frame handoff to present, and spacing of presents that show a new image.
     void measPresented(qint64 present_us, bool deferred);
-    qint64 direct_pending_in_us = 0;   // handoff time of direct_pending_frame (direct_frame_mutex)
+    // Updated along with direct_pending_frame under direct_frame_mutex.
+    qint64 direct_pending_in_us = 0;
+    double direct_pending_pts = 0.0;
+    bool direct_pending_recovered = false;
     qint64 meas_new_in_us = 0;         // handoff time of a real frame newly on screen, not yet presented
     bool meas_new_image = false;       // displayed image changed since the last present
     qint64 meas_last_image_us = 0;
