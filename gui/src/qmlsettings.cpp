@@ -1002,6 +1002,19 @@ void QmlSettings::setFrameGenEnabled(bool enabled)
     emit frameGenEnabledChanged();
 }
 
+bool QmlSettings::frameGenLowLatency() const
+{
+    return settings->GetFrameGenLowLatency();
+}
+
+void QmlSettings::setFrameGenLowLatency(bool enabled)
+{
+    if (enabled == settings->GetFrameGenLowLatency())
+        return;
+    settings->SetFrameGenLowLatency(enabled);
+    emit frameGenLowLatencyChanged();
+}
+
 int QmlSettings::frameGenBufferMs() const
 {
     return settings->GetFrameGenBufferMs();
@@ -2010,6 +2023,7 @@ void QmlSettings::refreshAllPlaceboKeys()
 {
     emit directFrameMappingChanged();
     emit frameGenEnabledChanged();
+    emit frameGenLowLatencyChanged();
     emit frameGenBufferMsChanged();
     emit frameGenQualityChanged();
     emit placeboUpscalerChanged();

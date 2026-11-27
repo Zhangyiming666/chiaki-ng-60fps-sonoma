@@ -1069,13 +1069,37 @@ DialogView {
 
                     Label {
                         Layout.alignment: Qt.AlignRight
+                        text: qsTr("Frame Generation Latency:")
+                    }
+
+                    C.ComboBox {
+                        Layout.preferredWidth: 400
+                        enabled: frameGenCheck.enabled && Chiaki.settings.frameGenEnabled
+                        model: [qsTr("Balanced"), qsTr("Low Latency")]
+                        currentIndex: Chiaki.settings.frameGenLowLatency ? 1 : 0
+                        onActivated: (index) => {
+                            const lowLatency = index === 1;
+                            if (lowLatency === Chiaki.settings.frameGenLowLatency)
+                                return;
+                            Chiaki.settings.frameGenLowLatency = lowLatency;
+                            if (Chiaki.settings.restartApplication())
+                                Qt.quit();
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Low Latency uses no generation buffer and skips generated frames when the next source frame is due.")
+                    }
+
+                    Item { }
+
+                    Label {
+                        Layout.alignment: Qt.AlignRight
                         text: qsTr("Frame Generation Buffer:")
                     }
 
                     C.ComboBox {
                         readonly property var values: [0, 4, 8, 12, 16, 25, 33]
                         Layout.preferredWidth: 400
-                        enabled: frameGenCheck.enabled && Chiaki.settings.frameGenEnabled
+                        enabled: frameGenCheck.enabled && Chiaki.settings.frameGenEnabled && !Chiaki.settings.frameGenLowLatency
                         model: values.map(v => qsTr("%1 ms").arg(v))
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Holds each frame briefly so uneven network timing is smoothed out. 0 ms is best on a stable connection; try 4–8 ms if motion stutters on Wi-Fi. Adds latency equal to its value. Restarts the application.")

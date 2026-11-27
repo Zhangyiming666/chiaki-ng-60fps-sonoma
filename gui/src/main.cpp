@@ -77,10 +77,10 @@ int real_main(int argc, char *argv[])
 	qRegisterMetaType<ChiakiLogLevel>();
 
 #ifdef CHIAKI_SONOMA_BUILD
-	QGuiApplication::setOrganizationName("ChiakiFrameGenSonoma");
-	QGuiApplication::setOrganizationDomain("local.chiaki.sonoma-framegen");
-	QGuiApplication::setApplicationName("ChiakiFrameGenSonoma");
-	QGuiApplication::setApplicationDisplayName("Chiaki-ng FrameGen Sonoma");
+	QGuiApplication::setOrganizationName("ChiakiFrameGenSonomaP25");
+	QGuiApplication::setOrganizationDomain("local.chiaki.sonoma-framegen-p25");
+	QGuiApplication::setApplicationName("ChiakiFrameGenSonomaP25");
+	QGuiApplication::setApplicationDisplayName("Chiaki-ng FrameGen Sonoma P2.5");
 #else
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
@@ -218,6 +218,12 @@ int real_main(int argc, char *argv[])
 		"seconds", "25");
 	parser.addOption(offline_probe);
 	parser.addOption(probe_seconds);
+	const QCommandLineOption probe_low_latency("offline-low-latency", "Use Low Latency for the offline probe.");
+	const QCommandLineOption probe_vsync("offline-vsync", "Offline probe VSync.", "on|off", "on");
+	const QCommandLineOption probe_buffer("offline-buffer-ms", "Offline probe FG buffer.", "milliseconds", "0");
+	parser.addOption(probe_low_latency);
+	parser.addOption(probe_vsync);
+	parser.addOption(probe_buffer);
 #endif
 
 	parser.process(app);
@@ -227,12 +233,16 @@ int real_main(int argc, char *argv[])
 		const QString mode = parser.value(offline_probe);
 		const QString scratch = qEnvironmentVariable("CHIAKI_PROBE_SETTINGS");
 		const int seconds = parser.value(probe_seconds).toInt();
+		bool buffer_ok = false;
+		const int buffer_ms = parser.value(probe_buffer).toInt(&buffer_ok);
+		const QString vsync = parser.value(probe_vsync);
 		const bool small = mode == "720p-fast";
 		const bool disabled = mode == "1080p-off";
 		const bool balanced = mode == "1080p-balanced";
 		if ((!small && !disabled && !balanced && mode != "1080p-fast")
 		    || !QDir::isAbsolutePath(scratch) || !QFileInfo(scratch).isDir()
-		    || seconds < 15 || seconds > 60) {
+		    || seconds < 15 || seconds > 60 || !buffer_ok || buffer_ms < 0 || buffer_ms > 50
+		    || (vsync != "on" && vsync != "off")) {
 			qCritical("Invalid offline probe mode, duration or scratch settings directory.");
 			return 2;
 		}
@@ -242,11 +252,12 @@ int real_main(int argc, char *argv[])
 		probe_settings.SetDiscoveryEnabled(false);
 		probe_settings.SetRenderBackend(RenderBackend::Vulkan);
 		probe_settings.SetVulkanStartupPending(false);
-		probe_settings.SetVSyncEnabled(true);
+		probe_settings.SetVSyncEnabled(vsync == "on");
 		probe_settings.SetDirectFrameMapping(true);
 		probe_settings.SetFrameGenEnabled(!disabled);
 		probe_settings.SetFrameGenQuality(balanced ? 1 : 2);
-		probe_settings.SetFrameGenBufferMs(0);
+		probe_settings.SetFrameGenLowLatency(parser.isSet(probe_low_latency));
+		probe_settings.SetFrameGenBufferMs(buffer_ms);
 		QmlMainWindow window(&probe_settings);
 		if (window.runtimeRendererBackend() != static_cast<int>(RenderBackend::Vulkan)
 		    || (!disabled && !window.frameGenAvailable())) {

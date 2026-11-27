@@ -332,6 +332,10 @@ private:
     qint64 fg_last_frame_us = 0;
     double fg_interval_ms = 33.333;
     int fg_buffer_us = 8000;
+    bool fg_low_latency = false;
+    qint64 fg_compute_budget_us = 6000;
+    quint64 fg_deadline_skips = 0;
+    size_t fg_queue_peak = 0;
     qint64 fg_last_log_us = 0;
     qint64 fg_tick_scheduled_us = 0;
     quint64 fg_stat_mid = 0, fg_stat_real = 0, fg_stat_skipped = 0, fg_stat_late = 0;

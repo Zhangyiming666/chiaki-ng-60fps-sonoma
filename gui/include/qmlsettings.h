@@ -101,6 +101,7 @@ class QmlSettings : public QObject
 	Q_PROPERTY(int placeboFrameMixer READ placeboFrameMixer WRITE setPlaceboFrameMixer NOTIFY placeboFrameMixerChanged)
 	Q_PROPERTY(bool directFrameMapping READ directFrameMapping WRITE setDirectFrameMapping NOTIFY directFrameMappingChanged)
 	Q_PROPERTY(bool frameGenEnabled READ frameGenEnabled WRITE setFrameGenEnabled NOTIFY frameGenEnabledChanged)
+	Q_PROPERTY(bool frameGenLowLatency READ frameGenLowLatency WRITE setFrameGenLowLatency NOTIFY frameGenLowLatencyChanged)
 	Q_PROPERTY(int frameGenBufferMs READ frameGenBufferMs WRITE setFrameGenBufferMs NOTIFY frameGenBufferMsChanged)
 	Q_PROPERTY(int frameGenQuality READ frameGenQuality WRITE setFrameGenQuality NOTIFY frameGenQualityChanged)
 	Q_PROPERTY(bool placeboDeinterlaceEnabled READ placeboDeinterlaceEnabled WRITE setPlaceboDeinterlaceEnabled NOTIFY placeboDeinterlaceEnabledChanged)
@@ -352,6 +353,8 @@ public:
     void setDirectFrameMapping(bool enabled);
     bool frameGenEnabled() const;
     void setFrameGenEnabled(bool enabled);
+    bool frameGenLowLatency() const;
+    void setFrameGenLowLatency(bool enabled);
     int frameGenBufferMs() const;
     void setFrameGenBufferMs(int ms);
     int frameGenQuality() const;
@@ -714,6 +717,7 @@ signals:
     void placeboFrameMixerChanged();
     void directFrameMappingChanged();
     void frameGenEnabledChanged();
+    void frameGenLowLatencyChanged();
     void frameGenBufferMsChanged();
     void frameGenQualityChanged();
     void placeboDeinterlaceEnabledChanged();

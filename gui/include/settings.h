@@ -532,6 +532,9 @@ class Settings : public QObject
 
 		// Frame generation (30 -> 60 fps optical flow interpolation, Vulkan + direct mapping only).
 		// Read when the Vulkan device is created, so changing it needs a restart.
+		bool GetFrameGenLowLatency() const { return settings.value("settings/framegen_low_latency", false).toBool(); }
+		void SetFrameGenLowLatency(bool enabled) { settings.setValue("settings/framegen_low_latency", enabled); }
+
 		bool GetFrameGenEnabled() const { return settings.value("settings/framegen_enabled", true).toBool(); }
 		void SetFrameGenEnabled(bool enabled) { settings.setValue("settings/framegen_enabled", enabled); }
 		// Jitter buffer in ms (0..50): smoother pacing on a jittery network, at the cost of latency.

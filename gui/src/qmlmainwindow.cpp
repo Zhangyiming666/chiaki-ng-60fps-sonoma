@@ -8,6 +8,7 @@
 #include "chiaki/time.h"
 #include "streamsession.h"
 #include "frameinterpolator.h"
+#include "framegendeadline.h"
 
 #include <qpa/qplatformnativeinterface.h>
 
@@ -3064,7 +3065,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
             direct_pending_frame = frame.frame;
             direct_pending_pts = frame.pts;
             direct_pending_recovered = frame.recovered;
-            direct_pending_in_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            direct_pending_in_us = decoder_delivery_us > 0 ? decoder_delivery_us : present_entry_us;
         }
         if (!startup_warmup_frame_active)
             startup_first_real_frame_queued_pending_visibility.storeRelease(1);
@@ -5238,7 +5239,9 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
         }
         if (framegen_requested) {
             frame_interp = FrameInterpolator::create(placebo_log, placebo_vulkan, settings->GetFrameGenQuality());
-            fg_buffer_us = settings->GetFrameGenBufferMs() * 1000;
+            fg_low_latency = settings->GetFrameGenLowLatency();
+            fg_buffer_us = fg_low_latency ? 0 : settings->GetFrameGenBufferMs() * 1000;
+            fg_compute_budget_us = FrameGenDeadline::defaultComputeBudget;
             qCInfo(chiakiGui) << "Frame generation" << (frame_interp ? "enabled" : "unavailable on this device");
         }
         }
@@ -6686,7 +6689,7 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
 
     const qint64 interval_us = static_cast<qint64>(fg_interval_ms * 1000.0);
     qint64 due = now_us + fg_buffer_us;
-    if (fg_last_due_us > 0)
+    if (!fg_low_latency && fg_last_due_us > 0)
         due = qMax(due, fg_last_due_us + interval_us * 3 / 4);
     if (due > now_us + fg_buffer_us + interval_us) {
         // Fell too far behind (burst after a long stall): drop what is queued
@@ -6698,13 +6701,14 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
         fg_queue.clear();
         due = now_us + fg_buffer_us;
     }
-    while (fg_queue.size() >= 3) {
+    while (fg_queue.size() >= (fg_low_latency ? 1u : 3u)) {
         pl_unmap_avframe(placeboGpu(), &fg_queue.front().frame);
         fg_queue.pop_front();
         fg_stat_skipped++;
     }
     fg_queue.push_back({frame, due, in_us, pts, recovered});
     fg_last_due_us = due;
+    fg_queue_peak = std::max(fg_queue_peak, fg_queue.size());
 }
 
 bool QmlMainWindow::fgProcessDue(qint64 now_us)
@@ -6712,13 +6716,14 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
     // With VSync (FIFO) every present holds the screen for a full refresh, so
     // two images in one render would hide the first: advance one image per
     // render and come back right away for the next one.
-    const bool one_per_render = present_vsync_enabled;
+    const bool one_per_render = present_vsync_enabled || fg_low_latency;
     bool advanced = false;
     constexpr qint64 slack_us = 1000; // timers fire up to ~1 ms early/late
     const qint64 half_us = static_cast<qint64>(qBound(4.0, fg_interval_ms * 0.5, 30.0) * 1000.0);
     for (;;) {
         if (fg_has_pending_real) {
-            if (now_us + slack_us < fg_real_due_us)
+            if (!FrameGenDeadline::realIsDue(now_us, fg_real_due_us, slack_us,
+                                             fg_low_latency && !fg_queue.empty()))
                 break;
             pl_unmap_avframe(placeboGpu(), &fg_shown);
             fg_shown = fg_pending_real;
@@ -6756,15 +6761,26 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             (!std::isfinite(pts_delta_ms) || pts_delta_ms <= 0.0 || pts_delta_ms > stream_ms * 1.65));
         // Re-prime luma with the incoming real frame after recovery, a PTS gap,
         // or a FIFO drain. There is no usable midpoint for the skipped slot.
-        const struct pl_frame *previous = drain || discontinuity ? nullptr : a;
-        if (frame_interp && frame_interp->interpolate(previous, &next.frame)) {
+        const qint64 decision_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        const qint64 real_due_us = fg_low_latency
+            ? FrameGenDeadline::realDue(next.in_us, static_cast<qint64>(stream_ms * 1000.0))
+            : qMax(next.due_us, now_us) + half_us;
+        const bool late_before_compute = fg_low_latency && a && !drain && !discontinuity
+            && !FrameGenDeadline::canStart(decision_us, real_due_us, fg_compute_budget_us);
+        const struct pl_frame *previous = drain || discontinuity || late_before_compute ? nullptr : a;
+        const bool midpoint = frame_interp && frame_interp->interpolate(previous, &next.frame);
+        const bool late_after_compute = fg_low_latency && midpoint
+            && !FrameGenDeadline::canSubmit(static_cast<qint64>(chiaki_time_now_monotonic_us()), real_due_us);
+        if (late_before_compute || late_after_compute)
+            ++fg_deadline_skips;
+        if (midpoint && !late_after_compute) {
             fg_shown_due_us = next.due_us;
             fg_pending_real = next.frame;
             fg_pending_real_in_us = next.in_us;
             fg_pending_real_pts = next.pts;
             fg_has_pending_real = true;
             meas_new_image = true;
-            fg_real_due_us = qMax(next.due_us, now_us) + half_us;
+            fg_real_due_us = real_due_us;
             fg_showing_mid = true;
             fg_mid_shown_us = now_us;
             fg_stat_mid++;
@@ -6848,6 +6864,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         meas_last_log_us = present_us;
     if (present_us - meas_last_log_us < 10 * 1000000LL)
         return;
+    const double elapsed_s = (present_us - meas_last_log_us) / 1e6;
     meas_last_log_us = present_us;
 
     auto avg = [](const std::vector<float> &v) {
@@ -6859,9 +6876,11 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     const double lat_avg = avg(meas_lat_ms);
     const double lat_max = meas_lat_ms.empty() ? 0.0 : *std::max_element(meas_lat_ms.begin(), meas_lat_ms.end());
     const double lat_p50 = measPercentile(meas_lat_ms, 0.50);
+    const double lat_p95 = measPercentile(meas_lat_ms, 0.95);
     const double lat_p99 = measPercentile(meas_lat_ms, 0.99);
     const double gap_max = meas_gap_ms.empty() ? 0.0 : *std::max_element(meas_gap_ms.begin(), meas_gap_ms.end());
     const double gap_p50 = measPercentile(meas_gap_ms, 0.50);
+    const double gap_p95 = measPercentile(meas_gap_ms, 0.95);
     const double gap_p99 = measPercentile(meas_gap_ms, 0.99);
     // A hitch: a new image arrived >= 1.5x later than the expected spacing
     // (a missed 60 fps slot with FG on, a missed 30 fps frame with FG off).
@@ -6884,16 +6903,20 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         line.nospace() << "[fgmeasure] fg=" << (frame_interp ? "on" : "off")
              << " lat_n=" << meas_lat_ms.size()
              << " lat_avg_ms=" << lat_avg << " lat_p50_ms=" << lat_p50
-             << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
+             << " lat_p95_ms=" << lat_p95 << " lat_p99_ms=" << lat_p99 << " lat_max_ms=" << lat_max
              << " img_n=" << meas_gap_ms.size()
-             << " img_gap_p50_ms=" << gap_p50 << " img_gap_p99_ms=" << gap_p99
+             << " img_gap_p50_ms=" << gap_p50 << " img_gap_p95_ms=" << gap_p95 << " img_gap_p99_ms=" << gap_p99
              << " img_gap_max_ms=" << gap_max << " hitches=" << hitches << " stalls=" << stalls
              << " lost=" << lost << " slot_ms=" << expected_ms
-             << " presents=" << meas_presents << " presents_skipped=" << fg_presents_skipped;
+             << " new_image_submit_fps=" << meas_gap_ms.size() / elapsed_s
+             << " queue_peak=" << fg_queue_peak << " deadline_skips=" << fg_deadline_skips
+             << " low_latency=" << fg_low_latency << " presents=" << meas_presents << " presents_skipped=" << fg_presents_skipped;
         if (meas_deferred)
             line << " deferred_present=" << meas_deferred;
         if (frame_interp) {
             const FrameInterpolator::GpuStats g = frame_interp->takeGpuStats();
+            if (g.mid.n > 0 && g.total_avg > 0.0)
+                fg_compute_budget_us = std::clamp(qRound64(g.total_avg * 1000.0), qint64(3000), qint64(10000));
             line << " gpu_avg_ms=" << g.total_avg << " gpu_p99_ub_ms=" << g.total_p99_ub
                  << " of_n=" << g.of.n << " of_avg=" << g.of.avg << " of_p99=" << g.of.p99 << " of_max=" << g.of.max
                  << " luma_avg=" << g.luma.avg << " luma_p99=" << g.luma.p99
@@ -6914,6 +6937,8 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     meas_gap_ms.clear();
     meas_deferred = 0;
     meas_presents = 0;
+    fg_queue_peak = fg_queue.size();
+    fg_deadline_skips = 0;
     fg_presents_skipped = 0;
 }
 
