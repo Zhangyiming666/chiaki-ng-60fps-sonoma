@@ -228,7 +228,8 @@ class Settings : public QObject
 		void SaveProfiles();
 
 	public:
-		explicit Settings(const QString &conf, QObject *parent = nullptr);
+		explicit Settings(const QString &conf, QObject *parent = nullptr,
+		                  QSettings::Format format = QSettings::NativeFormat);
 
 		void ExportSettings(QString filepath);
 		void ImportSettings(QString filepath);

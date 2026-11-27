@@ -39,8 +39,27 @@ DialogView {
         Chiaki.settings.remotePlayAsk = true;
         nativeTokenForm.visible = true;
         nativeTokenForm.forceActiveFocus(Qt.TabFocusReason);
-        if(Qt.platform.os == "linux" || Qt.platform.os == "osx")
+        if (Qt.platform.os === "osx")
+            showBrowserForm();
+        else if (Qt.platform.os === "linux")
             extBrowserButton.clicked();
+    }
+    function showBrowserForm() {
+        nativeTokenForm.visible = false;
+        psnTokenToolbar.visible = false;
+        nativeErrorGrid.visible = false;
+        webView.visible = false;
+        linkgrid.visible = true;
+        dialog.buttonVisible = true;
+        openBrowser.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function openBrowserAndCopyUrl() {
+        psnurl = Chiaki.openPsnLink();
+        if (psnurl) {
+            openurl.selectAll();
+            openurl.copy();
+        }
+        pasteUrl.forceActiveFocus(Qt.TabFocusReason);
     }
     function close() {
         if(webView.web)
@@ -116,7 +135,7 @@ DialogView {
                         Layout.preferredWidth: 300
                         from: 0
                         to: 100
-                        value: webView.web.loadProgress
+                        value: webView.web ? webView.web.loadProgress : 0
                         Material.roundedScale: Material.SmallScale
                         focusPolicy: Qt.NoFocus
                     }
@@ -139,19 +158,8 @@ DialogView {
                         focusPolicy: Qt.NoFocus
                         text: "Use external browser"
                         onClicked: {
-                            nativeTokenForm.visible = false;
-                            psnTokenToolbar.visible = false;
-                            nativeErrorGrid.visible = false;
-                            webView.visible = false;
-                            linkgrid.visible = true;
-                            dialog.buttonVisible = true;
-                            psnurl = Chiaki.openPsnLink();
-                            if(psnurl)
-                            {
-                                openurl.selectAll();
-                                openurl.copy();
-                            }
-                            pasteUrl.forceActiveFocus(Qt.TabFocusReason);
+                            showBrowserForm();
+                            openBrowserAndCopyUrl();
                         }
                     }
                 }
@@ -238,6 +246,8 @@ DialogView {
                 }
                 property bool started: false
                 Component.onCompleted: {
+                    if (Qt.platform.os === "osx")
+                        return;
                     try {
                         web = Qt.createQmlObject("
                         import QtWebEngine
@@ -301,6 +311,13 @@ DialogView {
             columns: 2
             rowSpacing: 10
             columnSpacing: 20
+
+            C.Button {
+                id: openBrowser
+                Layout.columnSpan: 2
+                text: qsTr("Open PSN in Browser")
+                onClicked: dialog.openBrowserAndCopyUrl()
+            }
 
             Label {
                 text: qsTr("Open Web Browser with copied URL")

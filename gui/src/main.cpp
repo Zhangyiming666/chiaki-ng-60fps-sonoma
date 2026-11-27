@@ -236,10 +236,9 @@ int real_main(int argc, char *argv[])
 			qCritical("Invalid offline probe mode, duration or scratch settings directory.");
 			return 2;
 		}
-		QSettings::setDefaultFormat(QSettings::IniFormat);
 		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, scratch);
 		QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, scratch);
-		Settings probe_settings{QString{}};
+		Settings probe_settings{QString{}, nullptr, QSettings::IniFormat};
 		probe_settings.SetDiscoveryEnabled(false);
 		probe_settings.SetRenderBackend(RenderBackend::Vulkan);
 		probe_settings.SetVulkanStartupPending(false);

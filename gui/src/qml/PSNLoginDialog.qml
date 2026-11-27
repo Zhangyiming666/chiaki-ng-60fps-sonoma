@@ -27,7 +27,9 @@ DialogView {
         {
             nativeLoginForm.visible = true;
             nativeLoginForm.forceActiveFocus(Qt.TabFocusReason);
-            if(Qt.platform.os == "linux" || Qt.platform.os == "osx")
+            if (Qt.platform.os === "osx")
+                showBrowserForm();
+            else if (Qt.platform.os === "linux")
                 extBrowserButton.clicked();
         }
         else
@@ -37,6 +39,23 @@ DialogView {
             usernameField.readOnly = false;
             Qt.inputMethod.show();
         }
+    }
+    function showBrowserForm() {
+        nativeLoginForm.visible = false;
+        psnLoginToolbar.visible = false;
+        nativeErrorGrid.visible = false;
+        webView.visible = false;
+        loginForm.visible = true;
+        dialog.buttonVisible = true;
+        openBrowser.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function openBrowserAndCopyUrl() {
+        psnurl = Chiaki.openPsnLink();
+        if (psnurl) {
+            openurl.selectAll();
+            openurl.copy();
+        }
+        pasteUrl.forceActiveFocus(Qt.TabFocusReason);
     }
     function close() {
         if(webView.web)
@@ -112,7 +131,7 @@ DialogView {
                         Layout.preferredWidth: 300
                         from: 0
                         to: 100
-                        value: webView.web.loadProgress
+                        value: webView.web ? webView.web.loadProgress : 0
                         Material.roundedScale: Material.SmallScale
                         focusPolicy: Qt.NoFocus
                     }
@@ -135,19 +154,8 @@ DialogView {
                         focusPolicy: Qt.NoFocus
                         text: "Use external browser"
                         onClicked: {
-                            nativeLoginForm.visible = false;
-                            psnLoginToolbar.visible = false;
-                            nativeErrorGrid.visible = false;
-                            webView.visible = false;
-                            loginForm.visible = true;
-                            dialog.buttonVisible = true;
-                            psnurl = Chiaki.openPsnLink();
-                            if(psnurl)
-                            {
-                                openurl.selectAll();
-                                openurl.copy();
-                            }
-                            pasteUrl.forceActiveFocus(Qt.TabFocusReason);
+                            showBrowserForm();
+                            openBrowserAndCopyUrl();
                         }
                     }
                 }
@@ -233,6 +241,8 @@ DialogView {
                     rightMargin: 10
                 }
                 Component.onCompleted: {
+                    if (Qt.platform.os === "osx")
+                        return;
                     try {
                         web = Qt.createQmlObject("
                         import QtWebEngine
@@ -295,6 +305,13 @@ DialogView {
             Label {
                 id: errorLabel
                 visible: false
+            }
+
+            C.Button {
+                id: openBrowser
+                Layout.columnSpan: 2
+                text: qsTr("Open PSN in Browser")
+                onClicked: dialog.openBrowserAndCopyUrl()
             }
 
             Label {
