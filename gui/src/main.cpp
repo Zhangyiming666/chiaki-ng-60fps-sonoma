@@ -74,10 +74,17 @@ int real_main(int argc, char *argv[])
 	qRegisterMetaType<ChiakiRegistEventType>();
 	qRegisterMetaType<ChiakiLogLevel>();
 
+#ifdef CHIAKI_SONOMA_BUILD
+	QGuiApplication::setOrganizationName("ChiakiFrameGenSonoma");
+	QGuiApplication::setOrganizationDomain("local.chiaki.sonoma-framegen");
+	QGuiApplication::setApplicationName("ChiakiFrameGenSonoma");
+	QGuiApplication::setApplicationDisplayName("Chiaki-ng FrameGen Sonoma");
+#else
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
-	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
 	QGuiApplication::setApplicationDisplayName("chiaki-ng");
+#endif
+	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
 #if defined(Q_OS_MACOS)
 	// Use a plain CAMetalLayer for Vulkan windows. Qt's own layer presents in step with each
 	// live resize, but our swapchain presents from the render thread, so every resize step

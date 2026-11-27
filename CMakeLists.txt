@@ -1,6 +1,15 @@
 
 cmake_minimum_required(VERSION 3.10)
 
+option(CHIAKI_SONOMA_BUILD "Use the independent macOS Sonoma product identity" OFF)
+if(CHIAKI_SONOMA_BUILD)
+    if(NOT CMAKE_HOST_APPLE)
+        message(FATAL_ERROR "The Sonoma build requires a macOS host")
+    endif()
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS deployment version")
+    set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "macOS build architectures")
+endif()
+
 project(chiaki)
 
 # Like option(), but the value can also be AUTO
@@ -55,7 +64,12 @@ include(CPack)
 
 set(CHIAKI_IS_SWITCH ${NSWITCH})
 
-if(APPLE)
+if(CHIAKI_SONOMA_BUILD)
+	if(NOT APPLE OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+	   NOT CMAKE_OSX_DEPLOYMENT_TARGET VERSION_EQUAL "14.0")
+		message(FATAL_ERROR "The Sonoma build requires macOS arm64 with a 14.0 deployment target")
+	endif()
+elseif(APPLE)
 	if(CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "arm64")
 		# The app bundles Homebrew's libraries, which are built for the macOS they were installed on,
 		# so the app can't run on anything older than the build machine's macOS; say so in Info.plist

@@ -157,6 +157,14 @@ set_target_properties(chiaki PROPERTIES
 		MACOSX_BUNDLE_ICON_FILE chiaking.icns
 		RESOURCE "${RESOURCE_FILES}")
 
+if(CHIAKI_SONOMA_BUILD)
+    target_compile_definitions(chiaki PRIVATE CHIAKI_SONOMA_BUILD)
+    set_target_properties(chiaki PROPERTIES
+        OUTPUT_NAME "Chiaki-ng-FrameGen-Sonoma"
+        MACOSX_BUNDLE_BUNDLE_NAME "Chiaki-ng FrameGen Sonoma"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "local.chiaki.sonoma-framegen")
+endif()
+
 install(TARGETS chiaki
 		RUNTIME DESTINATION bin
 		BUNDLE DESTINATION bin)
