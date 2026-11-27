@@ -973,7 +973,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     // Frame generation turns 30 fps into 60: ask the console for 30 fps so a
     // 60 fps setting does not clash with it (the stored setting is unchanged;
     // the bitrate stays, so each frame gets more bits).
-    if (window->frameGenAvailable() && session_info.video_profile.max_fps > 30) {
+    if (window->frameGenAvailable() && !chiaki_codec_is_hdr(session_info.video_profile.codec)
+        && session_info.video_profile.max_fps > 30) {
         qCInfo(chiakiGui) << "Frame generation on: requesting 30 fps instead of"
                           << session_info.video_profile.max_fps;
         session_info.video_profile.max_fps = 30;

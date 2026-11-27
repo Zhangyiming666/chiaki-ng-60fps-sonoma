@@ -260,7 +260,15 @@ class Settings : public QObject
 		void SetLogVerbose(bool enabled)		{ settings.setValue("settings/log_verbose", enabled); }
 		bool GetLogSanitize() const            { return settings.value("settings/log_sanitize", true).toBool(); }
 		void SetLogSanitize(bool enabled)      { settings.setValue("settings/log_sanitize", enabled); }
-		bool GetVSyncEnabled() const           { return settings.value("settings/vsync", false).toBool(); }
+		bool GetVSyncEnabled() const
+		{
+#ifdef CHIAKI_SONOMA_BUILD
+			constexpr bool default_vsync = true;
+#else
+			constexpr bool default_vsync = false;
+#endif
+			return settings.value("settings/vsync", default_vsync).toBool();
+		}
 		void SetVSyncEnabled(bool enabled)     { settings.setValue("settings/vsync", enabled); }
 		uint32_t GetLogLevelMask();
 
@@ -529,7 +537,15 @@ class Settings : public QObject
 		int GetFrameGenBufferMs() const { return qBound(0, settings.value("settings/framegen_buffer_ms", 0).toInt(), 50); }
 		void SetFrameGenBufferMs(int ms) { settings.setValue("settings/framegen_buffer_ms", qBound(0, ms, 50)); }
 		// Optical flow quality: 0 = high (slow), 1 = balanced (medium), 2 = fast.
-		int GetFrameGenQuality() const { return qBound(0, settings.value("settings/framegen_quality", 0).toInt(), 2); }
+		int GetFrameGenQuality() const
+		{
+#ifdef CHIAKI_SONOMA_BUILD
+			constexpr int default_quality = 2; // Fast on Apple Silicon
+#else
+			constexpr int default_quality = 0;
+#endif
+			return qBound(0, settings.value("settings/framegen_quality", default_quality).toInt(), 2);
+		}
 		void SetFrameGenQuality(int quality) { settings.setValue("settings/framegen_quality", qBound(0, quality, 2)); }
 		void SetPlaceboFrameMixer(PlaceboFrameMixer frame_mixer);
 

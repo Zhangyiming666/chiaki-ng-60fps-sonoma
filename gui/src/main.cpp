@@ -93,8 +93,13 @@ int real_main(int argc, char *argv[])
 	// The Vulkan loader also reads Homebrew's driver folder, so with Homebrew's molten-vk installed
 	// the app loaded a second MoltenVK beside its own and listed every GPU twice. Use only the
 	// bundled one. Setting any of these variables yourself keeps your choice.
-	const QString moltenvk_icd = QFileInfo(QString::fromLocal8Bit(argv[0])).canonicalPath()
-		+ "/../Resources/vulkan/icd.d/MoltenVK_icd.json";
+	const QString executable_dir = QFileInfo(QString::fromLocal8Bit(argv[0])).canonicalPath();
+	const QString moltenvk_icd = executable_dir + "/../Resources/vulkan/icd.d/MoltenVK_icd.json";
+#ifdef CHIAKI_SONOMA_BUILD
+	const QFileInfo bundled_vk_loader(executable_dir + "/../Frameworks/libvulkan.1.dylib");
+	if (bundled_vk_loader.exists() && !qEnvironmentVariableIsSet("QT_VULKAN_LIB"))
+		qputenv("QT_VULKAN_LIB", bundled_vk_loader.canonicalFilePath().toUtf8());
+#endif
 	if(QFileInfo::exists(moltenvk_icd) && !qEnvironmentVariableIsSet("VK_DRIVER_FILES")
 		&& !qEnvironmentVariableIsSet("VK_ICD_FILENAMES") && !qEnvironmentVariableIsSet("VK_LOADER_DRIVERS_SELECT")
 		&& !qEnvironmentVariableIsSet("VK_LOADER_DRIVERS_DISABLE"))
@@ -137,7 +142,7 @@ int real_main(int argc, char *argv[])
 		return 1;
 	}
 
-    SDL_SetHint(SDL_HINT_APP_NAME, "chiaki-ng");
+    SDL_SetHint(SDL_HINT_APP_NAME, QGuiApplication::applicationDisplayName().toUtf8().constData());
 
 	if(SDL_Init(SDL_INIT_AUDIO) < 0)
 	{
@@ -212,7 +217,7 @@ int real_main(int argc, char *argv[])
 		settings.SetCurrentProfile(parser.value(profile_option));
 	Settings alt_settings(parser.isSet(profile_option) ? "" : settings.GetCurrentProfile());
 	if(!settings.GetCurrentProfile().isEmpty())
-		QGuiApplication::setApplicationDisplayName(QString("chiaki-ng:%1").arg(settings.GetCurrentProfile()));
+		QGuiApplication::setApplicationDisplayName(QGuiApplication::applicationDisplayName() + ":" + settings.GetCurrentProfile());
 	bool use_alt_settings = false;
 	if(!parser.isSet(profile_option))
 		use_alt_settings = true;

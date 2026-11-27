@@ -1016,8 +1016,7 @@ DialogView {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
                             opacity: 0.8
-                            text: qsTr("Turns a 30 fps stream into 60 fps by generating a frame between each pair of frames. Made for games locked to 30 fps, such as GTA VI. Uses the optical flow engine on NVIDIA RTX GPUs and a compute shader on other GPUs, including Apple Silicon Macs. While it is on, the stream is requested at 30 fps even if 60 is selected.
-Buffer: keep 0 ms. Raise it to 4–8 ms only if motion stutters on an unstable connection (e.g. weak Wi-Fi); every ms adds the same amount of latency.")
+                            text: qsTr("Generates intermediate frames for 30 fps SDR streams. Requires Vulkan and Direct Mapping. HDR plays at the configured stream frame rate. A larger buffer can smooth unstable connections at the cost of latency.")
                         }
                     }
 
@@ -1032,12 +1031,6 @@ Buffer: keep 0 ms. Raise it to 4–8 ms only if motion stutters on an unstable c
                         checked: Chiaki.settings.frameGenEnabled
                         onToggled: {
                             Chiaki.settings.frameGenEnabled = checked;
-                            if (checked) {
-                                Chiaki.settings.fpsLocalPS4 = 30;
-                                Chiaki.settings.fpsRemotePS4 = 30;
-                                Chiaki.settings.fpsLocalPS5 = 30;
-                                Chiaki.settings.fpsRemotePS5 = 30;
-                            }
                             if (Chiaki.settings.restartApplication())
                                 Qt.quit();
                         }
@@ -1409,9 +1402,9 @@ Buffer: keep 0 ms. Raise it to 4–8 ms only if motion stutters on an unstable c
                         id: fpsLocalPS5
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
-                        enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
-                        currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsLocalPS5 / 30) - 1
+                        enabled: !(dialog.frameGenForces30 && Chiaki.settings.codecLocalPS5 !== 2)
+                        displayText: (dialog.frameGenForces30 && Chiaki.settings.codecLocalPS5 !== 2) ? qsTr("30 fps (Frame Generation → 60)") : currentText
+                        currentIndex: (dialog.frameGenForces30 && Chiaki.settings.codecLocalPS5 !== 2) ? 0 : (Chiaki.settings.fpsLocalPS5 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsLocalPS5 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS5
                         KeyNavigation.up: resolutionLocalPS5
@@ -1429,9 +1422,9 @@ Buffer: keep 0 ms. Raise it to 4–8 ms only if motion stutters on an unstable c
                         id: fpsRemotePS5
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
-                        enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
-                        currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsRemotePS5 / 30) - 1
+                        enabled: !((dialog.frameGenForces30 && Chiaki.settings.codecRemotePS5 !== 2) && Chiaki.settings.codecLocalPS5 !== 2)
+                        displayText: ((dialog.frameGenForces30 && Chiaki.settings.codecRemotePS5 !== 2) && Chiaki.settings.codecLocalPS5 !== 2) ? qsTr("30 fps (Frame Generation → 60)") : currentText
+                        currentIndex: ((dialog.frameGenForces30 && Chiaki.settings.codecRemotePS5 !== 2) && Chiaki.settings.codecLocalPS5 !== 2) ? 0 : (Chiaki.settings.fpsRemotePS5 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsRemotePS5 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS5
                         KeyNavigation.up: resolutionRemotePS5

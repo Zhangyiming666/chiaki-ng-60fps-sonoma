@@ -7203,12 +7203,14 @@ void QmlMainWindow::render()
         bool fg_advanced = false;
         if (incoming) {
             // Frame generation for zero-copy Vulkan frames, and for software
-            // NV12/P010 frames (macOS: VideoToolbox frames transferred to
+            // SDR NV12 frames (macOS: VideoToolbox frames transferred to
             // memory). Software frames go to their own texture set from
             // fg_sw_tex instead of the shared placebo_tex, so they can be queued.
-            const bool fg_vulkan = frame_interp && incoming->format == AV_PIX_FMT_VULKAN;
-            const bool fg_sw = frame_interp && !incoming->hw_frames_ctx &&
-                (incoming->format == AV_PIX_FMT_NV12 || incoming->format == AV_PIX_FMT_P010LE);
+            const bool is_hdr = incoming->color_trc == AVCOL_TRC_SMPTE2084
+                || incoming->color_trc == AVCOL_TRC_ARIB_STD_B67;
+            const bool fg_vulkan = frame_interp && !is_hdr && incoming->format == AV_PIX_FMT_VULKAN;
+            const bool fg_sw = frame_interp && !is_hdr && !incoming->hw_frames_ctx
+                && incoming->format == AV_PIX_FMT_NV12;
             const bool fg_frame = fg_vulkan || fg_sw;
             if (!fg_frame && (fg_shown.num_planes > 0 || !fg_queue.empty() || fg_has_pending_real))
                 fgReset();
