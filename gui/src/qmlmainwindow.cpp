@@ -177,7 +177,7 @@ public:
         packetLossRow = makeRow(tr("packet loss"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, packetLossValue);
         droppedFramesRow = makeRow(tr("dropped frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, droppedFramesValue);
         lostFramesRow = makeRow(tr("lost frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, lostFramesValue);
-        fgFpsRow = makeRow(tr("output fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgFpsValue);
+        fgFpsRow = makeRow(tr("scheduled fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgFpsValue);
         fgGeneratedRow = makeRow(tr("generated frames"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgGeneratedValue);
 
         outer->addWidget(panel, 0, Qt::AlignRight | Qt::AlignVCenter);
@@ -3472,6 +3472,85 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
             scheduleUpdate(false, UpdateRequestReason::QueueStoredFrame);
     }
 }
+
+#ifdef CHIAKI_SONOMA_BUILD
+void QmlMainWindow::startOfflineFrameProbe(int width, int height, int seconds)
+{
+    setStreamMaxFPS(30);
+    setVideoPreset(VideoPreset::Fast);
+    noteLoadingTransitionComplete();
+    stream_session_active.storeRelease(1);
+    auto *timer = new QTimer(this);
+    timer->setSingleShot(true);
+    timer->setTimerType(Qt::PreciseTimer);
+    QElapsedTimer clock;
+    clock.start();
+    connect(timer, &QTimer::timeout, this,
+        [this, timer, clock, width, height, seconds, index = qint64{0}, sent = 0]() mutable {
+            constexpr qint64 second_ns = 1000000000;
+            const qint64 now_ns = clock.nsecsElapsed();
+            if (now_ns >= seconds * second_ns) {
+                qInfo().nospace() << "[offline-probe] input_frames=" << sent
+                    << " elapsed_s=" << now_ns / double(second_ns)
+                    << " scheduled_fps=" << frameGenOutputFps() << " generated_fps=" << frameGenMidFps()
+                    << " generated_total=" << frameGenGeneratedFrames()
+                    << " refresh_hz=" << (screen() ? screen()->refreshRate() : 0.0);
+                stream_session_active.storeRelease(0);
+                QCoreApplication::exit(0);
+                return;
+            }
+
+            // Omit one source slot and mark the next frame recovered every 300 frames.
+            const bool dropped = index % 300 == 150;
+            if (!dropped) {
+                AVFrame *frame = av_frame_alloc();
+                if (!frame) {
+                    QCoreApplication::exit(4);
+                    return;
+                }
+                frame->width = width;
+                frame->height = height;
+                frame->format = AV_PIX_FMT_NV12;
+                frame->color_range = AVCOL_RANGE_MPEG;
+                frame->colorspace = AVCOL_SPC_BT709;
+                frame->color_primaries = AVCOL_PRI_BT709;
+                frame->color_trc = AVCOL_TRC_BT709;
+                if (av_frame_get_buffer(frame, 32) < 0) {
+                    av_frame_free(&frame);
+                    QCoreApplication::exit(4);
+                    return;
+                }
+                // A textured pan with periodic cuts and consecutive identical frames.
+                const int phase = static_cast<int>(index % 120);
+                const int shift = (phase - (phase % 20 == 1 ? 1 : 0)) * 6;
+                const int inversion = static_cast<int>(index / 120) % 2;
+                for (int y = 0; y < height; ++y) {
+                    auto *line = frame->data[0] + y * frame->linesize[0];
+                    for (int x = 0; x < width; ++x) {
+                        const unsigned sx = x + 720 - shift;
+                        const unsigned luma = 40 + 95 * ((sx / 13 + y / 17) % 2)
+                            + ((53 * (sx % 71) ^ 29 * (y % 61)) & 63);
+                        line[x] = inversion ? 230 - luma : luma;
+                    }
+                }
+                for (int y = 0; y < height / 2; ++y)
+                    memset(frame->data[1] + y * frame->linesize[1], 128, width);
+                ChiakiFfmpegFrame sample = {};
+                sample.frame = frame;
+                sample.pts = index / 30.0;
+                sample.duration = 1.0 / 30.0;
+                sample.recovered = index % 300 == 151;
+                presentFrame(sample, sample.recovered ? 1 : 0);
+                ++sent;
+            }
+            ++index;
+            const qint64 next_ns = index * second_ns / 30;
+            const qint64 wait_ns = qMax<qint64>(0, next_ns - clock.nsecsElapsed());
+            timer->start(static_cast<int>((wait_ns + 500000) / 1000000));
+        });
+    timer->start(0);
+}
+#endif
 
 void QmlMainWindow::setStreamMaxFPS(unsigned int max_fps)
 {

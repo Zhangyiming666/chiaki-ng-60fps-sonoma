@@ -175,6 +175,9 @@ public slots:
     void show();
     void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
 
+#ifdef CHIAKI_SONOMA_BUILD
+    void startOfflineFrameProbe(int width, int height, int seconds);
+#endif
     AVBufferRef *vulkanHwDeviceCtx();
 
 signals:

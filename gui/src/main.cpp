@@ -39,6 +39,8 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #endif
 
 #include <QCommandLineParser>
+#include <QDir>
+#include <QSettings>
 #include <QMap>
 #include <QSurfaceFormat>
 
@@ -208,7 +210,55 @@ int real_main(int argc, char *argv[])
 	QCommandLineOption opengl_option("opengl", "Switch the renderer to OpenGL from now on, for systems where Vulkan shows a blank window or crashes (switch back under Settings > Video > Renderer Backend).");
 	parser.addOption(opengl_option);
 
+#ifdef CHIAKI_SONOMA_BUILD
+	const QCommandLineOption offline_probe("offline-probe",
+		"Present a synthetic SDR sequence without a console. Set CHIAKI_PROBE_SETTINGS to a scratch directory.",
+		"720p-fast|1080p-fast|1080p-balanced|1080p-off");
+	const QCommandLineOption probe_seconds("offline-seconds", "Offline probe duration (15–60 seconds).",
+		"seconds", "25");
+	parser.addOption(offline_probe);
+	parser.addOption(probe_seconds);
+#endif
+
 	parser.process(app);
+
+#ifdef CHIAKI_SONOMA_BUILD
+	if (parser.isSet(offline_probe)) {
+		const QString mode = parser.value(offline_probe);
+		const QString scratch = qEnvironmentVariable("CHIAKI_PROBE_SETTINGS");
+		const int seconds = parser.value(probe_seconds).toInt();
+		const bool small = mode == "720p-fast";
+		const bool disabled = mode == "1080p-off";
+		const bool balanced = mode == "1080p-balanced";
+		if ((!small && !disabled && !balanced && mode != "1080p-fast")
+		    || !QDir::isAbsolutePath(scratch) || !QFileInfo(scratch).isDir()
+		    || seconds < 15 || seconds > 60) {
+			qCritical("Invalid offline probe mode, duration or scratch settings directory.");
+			return 2;
+		}
+		QSettings::setDefaultFormat(QSettings::IniFormat);
+		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, scratch);
+		QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, scratch);
+		Settings probe_settings;
+		probe_settings.SetDiscoveryEnabled(false);
+		probe_settings.SetRenderBackend(RenderBackend::Vulkan);
+		probe_settings.SetVulkanStartupPending(false);
+		probe_settings.SetVSyncEnabled(true);
+		probe_settings.SetDirectFrameMapping(true);
+		probe_settings.SetFrameGenEnabled(!disabled);
+		probe_settings.SetFrameGenQuality(balanced ? 1 : 2);
+		probe_settings.SetFrameGenBufferMs(0);
+		QmlMainWindow window(&probe_settings);
+		if (window.runtimeRendererBackend() != static_cast<int>(RenderBackend::Vulkan)
+		    || (!disabled && !window.frameGenAvailable())) {
+			qCritical("Offline probe could not initialize Vulkan and frame generation.");
+			return 3;
+		}
+		window.show();
+		window.startOfflineFrameProbe(small ? 1280 : 1920, small ? 720 : 1080, seconds);
+		return app.exec();
+	}
+#endif
 	QStringList args = parser.positionalArguments();
 
 	Settings settings(parser.isSet(profile_option) ? parser.value(profile_option) : QString());
