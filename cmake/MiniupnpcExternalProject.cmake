@@ -9,6 +9,7 @@ set(UPNPC_NO_INSTALL ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(miniupnpc
 	URL https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_2_8.tar.gz
+	URL_HASH SHA256=3d0d49f761f09c1321ceb663d1b008825361d7bd242640c60ae467e82642502a
 	SOURCE_SUBDIR miniupnpc
 )
 FetchContent_MakeAvailable(miniupnpc)
