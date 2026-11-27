@@ -239,7 +239,7 @@ int real_main(int argc, char *argv[])
 		QSettings::setDefaultFormat(QSettings::IniFormat);
 		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, scratch);
 		QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, scratch);
-		Settings probe_settings;
+		Settings probe_settings{QString{}};
 		probe_settings.SetDiscoveryEnabled(false);
 		probe_settings.SetRenderBackend(RenderBackend::Vulkan);
 		probe_settings.SetVulkanStartupPending(false);
