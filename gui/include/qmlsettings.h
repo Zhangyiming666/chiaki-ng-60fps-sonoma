@@ -100,6 +100,8 @@ class QmlSettings : public QObject
 	Q_PROPERTY(int placeboPlaneDownscaler READ placeboPlaneDownscaler WRITE setPlaceboPlaneDownscaler NOTIFY placeboPlaneDownscalerChanged)
 	Q_PROPERTY(int placeboFrameMixer READ placeboFrameMixer WRITE setPlaceboFrameMixer NOTIFY placeboFrameMixerChanged)
 	Q_PROPERTY(bool directFrameMapping READ directFrameMapping WRITE setDirectFrameMapping NOTIFY directFrameMappingChanged)
+	Q_PROPERTY(int frameGenTarget READ frameGenTarget WRITE setFrameGenTarget NOTIFY frameGenEnabledChanged)
+	Q_PROPERTY(int frameGenSource READ frameGenSource WRITE setFrameGenSource NOTIFY frameGenSourceChanged)
 	Q_PROPERTY(bool frameGenEnabled READ frameGenEnabled WRITE setFrameGenEnabled NOTIFY frameGenEnabledChanged)
 	Q_PROPERTY(bool frameGenLowLatency READ frameGenLowLatency WRITE setFrameGenLowLatency NOTIFY frameGenLowLatencyChanged)
 	Q_PROPERTY(int frameGenBufferMs READ frameGenBufferMs WRITE setFrameGenBufferMs NOTIFY frameGenBufferMsChanged)
@@ -351,6 +353,10 @@ public:
     int placeboFrameMixer() const;
     bool directFrameMapping() const;
     void setDirectFrameMapping(bool enabled);
+    int frameGenTarget() const;
+    void setFrameGenTarget(int fps);
+    int frameGenSource() const;
+    void setFrameGenSource(int fps);
     bool frameGenEnabled() const;
     void setFrameGenEnabled(bool enabled);
     bool frameGenLowLatency() const;
@@ -716,6 +722,7 @@ signals:
     void placeboPlaneDownscalerChanged();
     void placeboFrameMixerChanged();
     void directFrameMappingChanged();
+    void frameGenSourceChanged();
     void frameGenEnabledChanged();
     void frameGenLowLatencyChanged();
     void frameGenBufferMsChanged();

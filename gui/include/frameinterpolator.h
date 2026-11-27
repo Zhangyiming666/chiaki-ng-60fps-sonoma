@@ -38,12 +38,14 @@ public:
     // (mapped) by the caller and must stay mapped while midFrame() is in use
     // and until the next call. Returns true if a mid frame between `a` and `b`
     // was produced (see midFrame()).
-    bool interpolate(const struct pl_frame *a, const struct pl_frame *b);
+    bool interpolate(const struct pl_frame *a, const struct pl_frame *b, int count = 1);
+    static bool supportsHdr(const struct pl_frame &frame);
+    int generatedCount() const { return generated_count; }
 
     // Forget history (stream reset / frame mapping restarted).
     void reset() { has_prev_luma = false; }
 
-    const struct pl_frame *midFrame() const { return &mid; }
+    const struct pl_frame *midFrame(int index = 0) const { return &mid[index]; }
 
     // Counters for logging / stats.
     uint64_t producedFrames() const { return produced; }
@@ -81,13 +83,15 @@ private:
     bool ensureEngineResources(int perf_level);
     bool ensureComputeFlowResources();
     bool runPyramid(int cur_slot);
-    bool runComputeFlow(int cur_slot);
+    bool runComputeFlow(int cur_slot, bool multi_phase);
     int quality = 0;
     bool ensureResources(const struct pl_frame *frame);
     void destroyResources();
     bool runLuma(const struct pl_frame *frame, int slot);
     bool runOpticalFlow(int cur_slot);
-    bool runInterpolation(const struct pl_frame *a, const struct pl_frame *b);
+    bool runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int count);
+    bool synthesize(const struct pl_frame *a, const struct pl_frame *b, int output, float phase);
+    bool ensureOutput(const struct pl_frame *frame, int output);
     void pollTimers();
     void pollQuality();
     static constexpr int kStatsRing = 4;
@@ -160,12 +164,16 @@ private:
     pl_tex motion = nullptr;      // per-block motion for the mid frame (rgba16f)
     pl_tex motion_smooth = nullptr; // vector-median filtered motion
     pl_tex frame_stats = nullptr;   // 1x1: fraction of unreliable blocks
-    pl_tex out_planes[2] = {};    // mid frame planes (Y, UV)
+    pl_tex out_planes[3][2] = {};
+    bool hdr_output = false;
+    int generated_count = 0;
+    uint64_t timing_pairs = 0, timing_outputs = 0;
+    int timing_max_outputs = 1;    // mid frame planes (Y, UV)
     bool resources_ok = false;
 
     bool has_prev_luma = false;
     int prev_slot = 0;
-    struct pl_frame mid = {};
+    struct pl_frame mid[3] = {};
 
     uint64_t produced = 0;
     uint64_t failed = 0;

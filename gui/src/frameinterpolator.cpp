@@ -162,6 +162,18 @@ const char *kFlowBody = R"(
             if (c < best_c) { best_c = c; best = v; }
         }
     }
+#if FG_MULTI_PHASE
+    // The stride-two lattice skips +/-1 at the origin. A periodic image
+    // can win at a distant alias before the local refinement ever sees the
+    // short vector. Always compare the near-origin odd positions as well.
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 v = ivec2(dx, dy);
+            float c = fg_cost(base, v) + fg_lambda * length(vec2(v));
+            if (c < best_c) { best_c = c; best = v; }
+        }
+    }
+#endif
     ivec2 coarse = best;
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
@@ -192,12 +204,25 @@ const char *kFlowBody = R"(
         }
     }
 #else
+    // At quarter resolution, re-check short motions without relying on
+    // a heavily downsampled parent. This keeps repetitive edges from
+    // accepting an extra period of motion that a midpoint can conceal.
+#if FG_SCALE == 4 && FG_MULTI_PHASE
+    for (int dy = -4; dy <= 4; ++dy) {
+        for (int dx = -4; dx <= 4; ++dx) {
+            ivec2 v = ivec2(dx, dy);
+            float c = fg_cost(base, v) + fg_lambda * length(vec2(v));
+            if (c < best_c) { best_c = c; best = v; }
+        }
+    }
+#endif
     ivec2 pgs = textureSize(parent_flow, 0);
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             ivec2 pg = clamp(g / 2 + ivec2(dx, dy), ivec2(0), pgs - 1);
             ivec2 v = ivec2(round(texelFetch(parent_flow, pg, 0).xy * 2.0));
-            float c = fg_cost(base, v) + ((dx == 0 && dy == 0) ? 0.0 : fg_lambda);
+            float c = fg_cost(base, v) + ((dx == 0 && dy == 0) ? 0.0 : fg_lambda)
+                    + (FG_MULTI_PHASE != 0 ? 0.0004 * length(vec2(v)) : 0.0);
             if (c < best_c) { best_c = c; best = v; }
         }
     }
@@ -385,15 +410,15 @@ vec4 pick_motion(vec2 x, vec2 inv)
 
     vec2 best = mb.xy;
     float best_pe = pixel_err(x, mb.xy, inv);
-    float best_e = best_pe + 0.5 * mb.z;
+    float best_e = best_pe + (1.0 - phase) * mb.z;
     float pe, e;
     // The smooth (bilinear) motion wins unless a single block's motion is
     // clearly better; hard switches between blocks cause staircase edges.
     best_e -= 0.015;
-    pe = pixel_err(x, m00.xy, inv); e = pe + 0.5 * m00.z; if (e < best_e) { best_e = e; best_pe = pe; best = m00.xy; }
-    pe = pixel_err(x, m10.xy, inv); e = pe + 0.5 * m10.z; if (e < best_e) { best_e = e; best_pe = pe; best = m10.xy; }
-    pe = pixel_err(x, m01.xy, inv); e = pe + 0.5 * m01.z; if (e < best_e) { best_e = e; best_pe = pe; best = m01.xy; }
-    pe = pixel_err(x, m11.xy, inv); e = pe + 0.5 * m11.z; if (e < best_e) { best_e = e; best_pe = pe; best = m11.xy; }
+    pe = pixel_err(x, m00.xy, inv); e = pe + (1.0 - phase) * m00.z; if (e < best_e) { best_e = e; best_pe = pe; best = m00.xy; }
+    pe = pixel_err(x, m10.xy, inv); e = pe + (1.0 - phase) * m10.z; if (e < best_e) { best_e = e; best_pe = pe; best = m10.xy; }
+    pe = pixel_err(x, m01.xy, inv); e = pe + (1.0 - phase) * m01.z; if (e < best_e) { best_e = e; best_pe = pe; best = m01.xy; }
+    pe = pixel_err(x, m11.xy, inv); e = pe + (1.0 - phase) * m11.z; if (e < best_e) { best_e = e; best_pe = pe; best = m11.xy; }
     // Static content (HUD, minimap) must not be dragged along with the scene.
     pe = pixel_err(x, vec2(0.0), inv);
     if (pe < 0.004 && best_pe > 0.04)
@@ -419,10 +444,10 @@ const char *kMidYBody = R"(
     vec2 x = vec2(p) + 0.5;
     vec4 me = pick_motion(x, inv);
     vec2 m = me.xy;
-    float a = textureLod(src_a_y, (x - 0.5 * m) * inv, 0.0).r;
-    float b = textureLod(src_b_y, (x + 0.5 * m) * inv, 0.0).r;
+    float a = textureLod(src_a_y, (x - phase * m) * inv, 0.0).r;
+    float b = textureLod(src_b_y, (x + (1.0 - phase) * m) * inv, 0.0).r;
     float b0 = textureLod(src_b_y, x * inv, 0.0).r;
-    float v = mix(0.5 * (a + b), b, ghost_guard(me.z));
+    float v = mix(mix(a, b, phase), phase < 0.5 ? a : b, ghost_guard(me.z));
     imageStore(dst_y, p, vec4(mix(v, b0, fallback_weight(me))));
 )";
 
@@ -436,11 +461,54 @@ const char *kMidUVBody = R"(
     vec2 x = (vec2(p) + 0.5) * (vec2(textureSize(src_a_y, 0)) / vec2(imageSize(dst_uv)));
     vec4 me = pick_motion(x, inv);
     vec2 m = me.xy;
-    vec2 a = textureLod(src_a_uv, (x - 0.5 * m) * inv, 0.0).rg;
-    vec2 b = textureLod(src_b_uv, (x + 0.5 * m) * inv, 0.0).rg;
+    vec2 a = textureLod(src_a_uv, (x - phase * m) * inv, 0.0).rg;
+    vec2 b = textureLod(src_b_uv, (x + (1.0 - phase) * m) * inv, 0.0).rg;
     vec2 b0 = textureLod(src_b_uv, x * inv, 0.0).rg;
-    vec2 v = mix(0.5 * (a + b), b, ghost_guard(me.z));
+    vec2 v = mix(mix(a, b, phase), phase < 0.5 ? a : b, ghost_guard(me.z));
     imageStore(dst_uv, p, vec4(mix(v, b0, fallback_weight(me)), 0.0, 1.0));
+)";
+
+
+const char *kHdrHeader = R"(
+    // P010 is stored in the high ten bits of a normalized 16-bit texture.
+    vec3 pq_rgb(float y, vec2 uv, float full_range)
+    {
+        vec3 code = vec3(y, uv) * (65535.0 / 64.0);
+        float l = full_range > 0.5 ? code.r / 1023.0 : (code.r - 64.0) / 876.0;
+        vec2 c = (code.gb - 512.0) / (full_range > 0.5 ? 1023.0 : 896.0);
+        float r = l + 1.4746 * c.y;
+        float b = l + 1.8814 * c.x;
+        float g = (l - 0.2627 * r - 0.0593 * b) / 0.6780;
+        return clamp(vec3(r, g, b), 0.0, 1.0);
+    }
+    vec3 pq_to_linear(vec3 pq)
+    {
+        vec3 p = pow(pq, vec3(1.0 / 78.84375));
+        return pow(max(p - 0.8359375, 0.0) / max(18.8515625 - 18.6875 * p, 1e-6),
+                   vec3(1.0 / 0.1593017578125));
+    }
+    vec3 linear_to_pq(vec3 rgb)
+    {
+        vec3 p = pow(clamp(rgb, 0.0, 1.0), vec3(0.1593017578125));
+        return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+    }
+)";
+
+const char *kMidHdrBody = R"(
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(dst_rgb))))
+        return;
+    vec2 inv = 1.0 / vec2(textureSize(src_a_y, 0));
+    vec2 x = vec2(p) + 0.5;
+    vec4 motion = pick_motion(x, inv);
+    vec2 pa = (x - phase * motion.xy) * inv;
+    vec2 pb = (x + (1.0 - phase) * motion.xy) * inv;
+    vec3 a = pq_to_linear(pq_rgb(textureLod(src_a_y, pa, 0.0).r,
+                                 textureLod(src_a_uv, pa + chroma_a * inv, 0.0).rg, full_a));
+    vec3 b = pq_to_linear(pq_rgb(textureLod(src_b_y, pb, 0.0).r,
+                                 textureLod(src_b_uv, pb + chroma_b * inv, 0.0).rg, full_b));
+    vec3 light = mix(mix(a, b, phase), phase < 0.5 ? a : b, ghost_guard(motion.z));
+    imageStore(dst_rgb, p, vec4(linear_to_pq(light), 1.0));
 )";
 
 struct pl_shader_desc sampled(const char *name, pl_tex tex, bool linear)
@@ -766,8 +834,9 @@ void FrameInterpolator::destroyResources()
         stats_pending[i] = false;
     }
     stats_readable = false;
-    pl_tex_destroy(gpu, &out_planes[0]);
-    pl_tex_destroy(gpu, &out_planes[1]);
+    for (auto &output : out_planes)
+        for (auto &plane : output)
+            pl_tex_destroy(gpu, &plane);
     width = height = grid_w = grid_h = 0;
     plane_fmt[0] = plane_fmt[1] = nullptr;
     resources_ok = false;
@@ -914,6 +983,32 @@ bool FrameInterpolator::ensureComputeFlowResources()
     return true;
 }
 
+bool FrameInterpolator::supportsHdr(const struct pl_frame &frame)
+{
+    return frame.num_planes == 2 && frame.color.primaries == PL_COLOR_PRIM_BT_2020
+        && frame.color.transfer == PL_COLOR_TRC_PQ && frame.repr.sys == PL_COLOR_SYSTEM_BT_2020_NC
+        && frame.repr.bits.sample_depth == 16 && frame.repr.bits.color_depth == 10
+        && frame.repr.bits.bit_shift == 6;
+}
+
+bool FrameInterpolator::ensureOutput(const struct pl_frame *frame, int output)
+{
+    for (int plane = 0; plane < (hdr_output ? 1 : 2); ++plane) {
+        pl_tex &dest = out_planes[output][plane];
+        if (dest)
+            continue;
+        const auto src = frame->planes[plane].texture;
+        const auto format = hdr_output ? pl_find_named_fmt(gpu, "rgba16f") : src->params.format;
+        if (!format)
+            return false;
+        dest = pl_tex_create(gpu, PL_TMP(pl_tex_params, .w = src->params.w,
+            .h = src->params.h, .format = format, .sampleable = true, .storable = true));
+        if (!dest)
+            return false;
+    }
+    return true;
+}
+
 bool FrameInterpolator::ensureResources(const struct pl_frame *frame)
 {
     if (frame->num_planes != 2 || !frame->planes[0].texture || !frame->planes[1].texture)
@@ -921,11 +1016,12 @@ bool FrameInterpolator::ensureResources(const struct pl_frame *frame)
 
     pl_tex y = frame->planes[0].texture;
     pl_tex uv = frame->planes[1].texture;
-    if (resources_ok && y->params.w == width && y->params.h == height &&
+    if (resources_ok && hdr_output == supportsHdr(*frame) && y->params.w == width && y->params.h == height &&
         y->params.format == plane_fmt[0] && uv->params.format == plane_fmt[1])
         return true;
 
     destroyResources();
+    hdr_output = supportsHdr(*frame);
     width = y->params.w;
     height = y->params.h;
     grid_w = (width + kGrid - 1) / kGrid;
@@ -965,13 +1061,7 @@ bool FrameInterpolator::ensureResources(const struct pl_frame *frame)
             .size = 65536, .host_readable = true));
         stats_pending[i] = false;
     }
-    for (int i = 0; i < 2; i++) {
-        pl_tex src = frame->planes[i].texture;
-        out_planes[i] = pl_tex_create(gpu, PL_TMP(pl_tex_params,
-            .w = src->params.w, .h = src->params.h, .format = src->params.format,
-            .sampleable = true, .storable = true));
-    }
-    if (!motion || !motion_smooth || !frame_stats || !out_planes[0] || !out_planes[1]) {
+    if (!motion || !motion_smooth || !frame_stats || !ensureOutput(frame, 0)) {
         FG_WARN << "failed to create shader textures (format "
                 << (plane_fmt[0] ? plane_fmt[0]->name : "?") << "/"
                 << (plane_fmt[1] ? plane_fmt[1]->name : "?") << ")";
@@ -1051,13 +1141,14 @@ bool FrameInterpolator::runPyramid(int cur_slot)
     return true;
 }
 
-bool FrameInterpolator::runComputeFlow(int cur_slot)
+bool FrameInterpolator::runComputeFlow(int cur_slot, bool multi_phase)
 {
     const int prev = 1 - cur_slot;
     auto level_tex = [&](int slot, int l) { return l == 0 ? luma[slot].tex : pyr[slot][l]; };
     // dir 0 -> flow_fwd: blocks of B (new) searched in A
     // dir 1 -> flow_bwd: blocks of A searched in B
     for (int l = num_levels; l >= 0; l--) {
+        const auto header = std::string(multi_phase ? "#define FG_MULTI_PHASE 1\n" : "#define FG_MULTI_PHASE 0\n") + flow_hdr[l];
         for (int dir = 0; dir < 2; dir++) {
             const int src_slot = dir == 0 ? cur_slot : prev;
             const int ref_slot = dir == 0 ? prev : cur_slot;
@@ -1074,7 +1165,7 @@ bool FrameInterpolator::runComputeFlow(int cur_slot)
             descs[nd++] = storage("dst_flow", out);
             struct pl_custom_shader cs = {};
             cs.description = "framegen compute flow";
-            cs.header = flow_hdr[l].c_str();
+            cs.header = header.c_str();
             cs.body = kFlowBody;
             cs.descriptors = descs;
             cs.num_descriptors = nd;
@@ -1200,7 +1291,7 @@ bool FrameInterpolator::runOpticalFlow(int cur_slot)
     return ok;
 }
 
-bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct pl_frame *b)
+bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct pl_frame *b, int count)
 {
     const int cur = 1 - prev_slot;
     const pl_tex la = luma[prev_slot].tex, lb = luma[cur].tex;
@@ -1296,17 +1387,49 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
         }
     }
 
+    if (count == 3 && ensureOutput(b, 1) && ensureOutput(b, 2)
+        && synthesize(a, b, 0, 0.25f) && synthesize(a, b, 1, 0.5f)
+        && synthesize(a, b, 2, 0.75f)) {
+        generated_count = 3;
+        return true;
+    }
+    if (!synthesize(a, b, 0, 0.5f))
+        return false;
+    generated_count = 1;
+    return true;
+}
+
+bool FrameInterpolator::synthesize(const struct pl_frame *a, const struct pl_frame *b,
+                                   int output, float phase)
+{
+    const float full_a = a->repr.levels == PL_COLOR_LEVELS_FULL ? 1.0f : 0.0f;
+    const float full_b = b->repr.levels == PL_COLOR_LEVELS_FULL ? 1.0f : 0.0f;
+    // libplacebo stores chroma position as a luma-pixel shift of the plane.
+    const float chroma_a[] = {-a->planes[1].shift_x, -a->planes[1].shift_y};
+    const float chroma_b[] = {-b->planes[1].shift_x, -b->planes[1].shift_y};
+    const pl_shader_var variables[] = {
+        {pl_var_float("phase"), &phase, true},
+        {pl_var_float("full_a"), &full_a, true},
+        {pl_var_float("full_b"), &full_b, true},
+        {pl_var_vec2("chroma_a"), chroma_a, true},
+        {pl_var_vec2("chroma_b"), chroma_b, true},
+    };
+    const std::string hdr_header = hdr_output ? std::string(kPickHeader) + kHdrHeader : std::string();
     // Pass 2/3: mid frame planes
-    for (int plane = 0; plane < 2; plane++) {
+    for (int plane = 0; plane < (hdr_output ? 1 : 2); plane++) {
         pl_shader sh = pl_dispatch_begin(dp);
-        pl_tex dst = out_planes[plane];
+        pl_tex dst = out_planes[output][plane];
         struct pl_shader_desc descs[7];
         int nd = 0;
         descs[nd++] = sampled("frame_stats", frame_stats, false);
         descs[nd++] = sampled("src_a_y", a->planes[0].texture, true);
         descs[nd++] = sampled("src_b_y", b->planes[0].texture, true);
         descs[nd++] = sampled("motion", motion_smooth, false);
-        if (plane == 0) {
+        if (hdr_output) {
+            descs[nd++] = sampled("src_a_uv", a->planes[1].texture, true);
+            descs[nd++] = sampled("src_b_uv", b->planes[1].texture, true);
+            descs[nd++] = storage("dst_rgb", dst);
+        } else if (plane == 0) {
             descs[nd++] = storage("dst_y", dst);
         } else {
             descs[nd++] = sampled("src_a_uv", a->planes[1].texture, true);
@@ -1315,8 +1438,10 @@ bool FrameInterpolator::runInterpolation(const struct pl_frame *a, const struct 
         }
         struct pl_custom_shader cs = {};
         cs.description = plane == 0 ? "framegen mid Y" : "framegen mid UV";
-        cs.header = kPickHeader;
-        cs.body = plane == 0 ? kMidYBody : kMidUVBody;
+        cs.header = hdr_output ? hdr_header.c_str() : kPickHeader;
+        cs.body = hdr_output ? kMidHdrBody : (plane == 0 ? kMidYBody : kMidUVBody);
+        cs.variables = variables;
+        cs.num_variables = hdr_output ? 5 : 1;
         cs.descriptors = descs;
         cs.num_descriptors = nd;
         cs.compute = true;
@@ -1485,13 +1610,17 @@ FrameInterpolator::GpuStats FrameInterpolator::takeGpuStats()
     g.luma = stageStat(luma_parts, 1);
     g.motion = stageStat(motion_parts, 3);
     g.mid = stageStat(mid_parts, 2);
-    g.total_avg = g.of.avg + g.luma.avg + g.motion.avg + g.mid.avg;
-    g.total_p99_ub = g.of.p99 + g.luma.p99 + g.motion.p99 + g.mid.p99;
+    const double phases = timing_pairs ? double(timing_outputs) / timing_pairs : 1.0;
+    g.total_avg = g.of.avg + g.luma.avg + g.motion.avg + g.mid.avg * phases;
+    g.total_p99_ub = g.of.p99 + g.luma.p99 + g.motion.p99 + g.mid.p99 * timing_max_outputs;
+    timing_pairs = timing_outputs = 0;
+    timing_max_outputs = 1;
     return g;
 }
 
-bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_frame *b)
+bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_frame *b, int count)
 {
+    generated_count = 0;
     pollTimers();
     pollQuality();
     if (!ensureResources(b)) {
@@ -1500,7 +1629,7 @@ bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_fr
         return false;
     }
     if (a && (a->planes[0].texture->params.w != width || a->planes[0].texture->params.h != height ||
-              a->planes[0].texture->params.format != plane_fmt[0]))
+              a->planes[0].texture->params.format != plane_fmt[0] || supportsHdr(*a) != hdr_output))
         a = nullptr;
     const bool use_a = a && has_prev_luma;
     const int slot = use_a ? 1 - prev_slot : (has_prev_luma ? 1 - prev_slot : 0);
@@ -1515,10 +1644,10 @@ bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_fr
     bool ok = b_acq && runLuma(b, slot) && (!compute_flow || runPyramid(slot));
     const bool luma_ok = ok;
     if (ok && use_a)
-        ok = a_acq && (compute_flow ? runComputeFlow(slot) : runOpticalFlow(slot)) && runInterpolation(a, b);
-    if (use_a && am->release)
+        ok = a_acq && (compute_flow ? runComputeFlow(slot, count == 3) : runOpticalFlow(slot)) && runInterpolation(a, b, count);
+    if (a_acq && am->release)
         am->release(gpu, am);
-    if (bm->release)
+    if (b_acq && bm->release)
         bm->release(gpu, bm);
 
     has_prev_luma = luma_ok;
@@ -1530,12 +1659,28 @@ bool FrameInterpolator::interpolate(const struct pl_frame *a, const struct pl_fr
         failed++;
         return false;
     }
-    mid = *b;
-    mid.planes[0].texture = out_planes[0];
-    mid.planes[1].texture = out_planes[1];
-    mid.acquire = nullptr;
-    mid.release = nullptr;
-    mid.user_data = nullptr;
+    for (int i = 0; i < generated_count; ++i) {
+        struct pl_frame &frame = mid[i];
+        frame = *b;
+        if (hdr_output) {
+            frame.repr = pl_color_repr_rgb;
+            frame.num_planes = 1;
+            frame.planes[0] = {};
+            frame.planes[0].components = 3;
+            frame.planes[0].component_mapping[0] = 0;
+            frame.planes[0].component_mapping[1] = 1;
+            frame.planes[0].component_mapping[2] = 2;
+        }
+        frame.planes[0].texture = out_planes[i][0];
+        if (!hdr_output)
+            frame.planes[1].texture = out_planes[i][1];
+        frame.acquire = nullptr;
+        frame.release = nullptr;
+        frame.user_data = nullptr;
+    }
+    timing_pairs++;
+    timing_outputs += generated_count;
+    timing_max_outputs = std::max(timing_max_outputs, generated_count);
     produced++;
     return true;
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "framegensourcerate.h"
 
 #include "streamsession.h"
 #include "settings.h"
@@ -133,6 +134,11 @@ public:
     // Frame generation stats (updated once per second by the render thread).
     bool frameGenAvailable() const { return frame_interp != nullptr; }
     double frameGenOutputFps() const { return fg_output_fps.load(std::memory_order_acquire); }
+    double frameGenInputFps() const { return fg_input_fps.load(); }
+    double frameGenUniqueFps() const { return fg_unique_fps.load(); }
+    double frameGenPresentedFps() const { return fg_presented_fps.load(); }
+    bool streamHdrInput() const { return fg_hdr_input.load(); }
+    bool streamHdrOutput() const { return fg_hdr_output.load(); }
     double frameGenMidFps() const { return fg_mid_fps.load(std::memory_order_acquire); }
     quint64 frameGenGeneratedFrames() const { return fg_generated_total.load(std::memory_order_acquire); }
     QString describePlaceboDiscardReason(qint64 now_us) const;
@@ -176,7 +182,7 @@ public slots:
     void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
 
 #ifdef CHIAKI_SONOMA_BUILD
-    void startOfflineFrameProbe(int width, int height, int seconds);
+    void startOfflineFrameProbe(int width, int height, int seconds, int sourceFps);
 #endif
     AVBufferRef *vulkanHwDeviceCtx();
 
@@ -333,6 +339,25 @@ private:
     double fg_interval_ms = 33.333;
     int fg_buffer_us = 8000;
     bool fg_low_latency = false;
+    int fg_target_fps = 60;
+    int fg_source_override = 0;
+    FrameGenSourceRate fg_source_rate;
+    AVFrame *fg_previous_input = nullptr;
+    int fg_output_index = 0;
+    int fg_outputs = 0;
+    int fg_fourx_cooldown = 0;
+    int fg_native60_cooldown = 0;
+    int fg_native60_overruns = 0;
+    quint64 fg_native60_fallbacks = 0;
+    qint64 fg_output_step_us = 0;
+    quint64 fg_duplicates = 0;
+    quint64 fg_input_count = 0;
+    quint64 fg_unique_count = 0;
+    quint64 fg_p4_fallbacks = 0;
+    std::atomic<double> fg_input_fps{0.0}, fg_unique_fps{0.0}, fg_presented_fps{0.0};
+    std::atomic<bool> fg_hdr_input{false}, fg_hdr_output{false};
+    qint64 fg_present_window_us = 0;
+    quint64 fg_present_window_count = 0;
     qint64 fg_compute_budget_us = 6000;
     quint64 fg_deadline_skips = 0;
     size_t fg_queue_peak = 0;
@@ -382,7 +407,7 @@ private:
     quint64 meas_presents = 0;      // all presents in the window (new image or not)
     quint64 fg_presents_skipped = 0; // renders without a new image not presented (VSync)
     std::vector<float> meas_lat_ms, meas_gap_ms;
-    bool fgProcessDue(qint64 now_us); // true when the displayed image changed
+    bool fgProcessDue(qint64 now_us, bool displayFourX); // true when the displayed image changed
     void fgLogStats(qint64 now_us);
     void scheduleFrameGenTick(qint64 due_us); // any thread
     uint64_t ts_start = 0;

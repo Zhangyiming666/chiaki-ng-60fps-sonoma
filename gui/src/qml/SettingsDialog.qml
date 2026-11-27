@@ -15,9 +15,6 @@ DialogView {
         PS5
     }
     property int selectedConsole: SettingsDialog.Console.PS5
-    // Frame generation makes 60 fps out of a 30 fps stream: while it is on,
-    // the stream FPS is fixed to 30.
-    readonly property bool frameGenForces30: Chiaki.settings.frameGenEnabled && Chiaki.settings.rendererBackend == 0 && Chiaki.settings.directFrameMapping
     property bool quitControllerMapping: true
     id: dialog
     title: qsTr("Settings")
@@ -1016,7 +1013,7 @@ DialogView {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
                             opacity: 0.8
-                            text: qsTr("Generates intermediate frames for 30 fps SDR streams. Requires Vulkan and Direct Mapping. HDR plays at the configured stream frame rate. A larger buffer can smooth unstable connections at the cost of latency.")
+                            text: qsTr("Uses the selected target with detected or manually selected source cadence. Requires Vulkan and Direct Mapping. HDR10 generation and 120 FPS are experimental. A larger buffer can smooth unstable connections at the cost of latency.")
                         }
                     }
 
@@ -1025,23 +1022,45 @@ DialogView {
                         text: qsTr("Frame Generation:")
                     }
 
-                    C.CheckBox {
+                    C.ComboBox {
                         id: frameGenCheck
+                        readonly property var values: [0, 60, 120]
+                        Layout.preferredWidth: 400
                         enabled: Chiaki.settings.rendererBackend == 0 && Chiaki.settings.directFrameMapping
-                        checked: Chiaki.settings.frameGenEnabled
-                        onToggled: {
-                            Chiaki.settings.frameGenEnabled = checked;
+                        model: [qsTr("Off"), qsTr("60 FPS"), qsTr("120 FPS (Experimental)")]
+                        currentIndex: values.indexOf(Chiaki.settings.frameGenTarget)
+                        onActivated: (index) => {
+                            if (values[index] === Chiaki.settings.frameGenTarget)
+                                return;
+                            Chiaki.settings.frameGenTarget = values[index];
                             if (Chiaki.settings.restartApplication())
                                 Qt.quit();
                         }
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Doubles a 30 fps stream to 60 fps with optical flow interpolation (NVIDIA RTX engine, compute shader on other GPUs and Macs). Needs Vulkan and Direct Mapping. Restarts the application.")
                     }
+
+                    Item { }
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("(Checked)")
+                        text: qsTr("Game Source Cadence:")
                     }
+
+                    C.ComboBox {
+                        readonly property var values: [0, 30, 60]
+                        Layout.preferredWidth: 400
+                        enabled: frameGenCheck.enabled && Chiaki.settings.frameGenEnabled
+                        model: [qsTr("Auto"), qsTr("30 FPS"), qsTr("60 FPS")]
+                        currentIndex: values.indexOf(Chiaki.settings.frameGenSource)
+                        onActivated: (index) => {
+                            if (values[index] === Chiaki.settings.frameGenSource)
+                                return;
+                            Chiaki.settings.frameGenSource = values[index];
+                            if (Chiaki.settings.restartApplication())
+                                Qt.quit();
+                        }
+                    }
+
+                    Item { }
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -1386,9 +1405,6 @@ DialogView {
                         id: fpsLocalPS4
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
-                        enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
-                        currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsLocalPS4 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsLocalPS4 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS4
                         KeyNavigation.up: resolutionLocalPS4
@@ -1406,9 +1422,6 @@ DialogView {
                         id: fpsRemotePS4
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
-                        enabled: !dialog.frameGenForces30
-                        displayText: dialog.frameGenForces30 ? qsTr("30 fps (Frame Generation → 60)") : currentText
-                        currentIndex: dialog.frameGenForces30 ? 0 : (Chiaki.settings.fpsRemotePS4 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsRemotePS4 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS4
                         KeyNavigation.up: resolutionRemotePS4
@@ -1426,9 +1439,6 @@ DialogView {
                         id: fpsLocalPS5
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
-                        enabled: !(dialog.frameGenForces30 && Chiaki.settings.codecLocalPS5 !== 2)
-                        displayText: (dialog.frameGenForces30 && Chiaki.settings.codecLocalPS5 !== 2) ? qsTr("30 fps (Frame Generation → 60)") : currentText
-                        currentIndex: (dialog.frameGenForces30 && Chiaki.settings.codecLocalPS5 !== 2) ? 0 : (Chiaki.settings.fpsLocalPS5 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsLocalPS5 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS5
                         KeyNavigation.up: resolutionLocalPS5
@@ -1446,9 +1456,6 @@ DialogView {
                         id: fpsRemotePS5
                         Layout.preferredWidth: 400
                         model: [qsTr("30 fps"), qsTr("60 fps (Default)")]
-                        enabled: !((dialog.frameGenForces30 && Chiaki.settings.codecRemotePS5 !== 2) && Chiaki.settings.codecLocalPS5 !== 2)
-                        displayText: ((dialog.frameGenForces30 && Chiaki.settings.codecRemotePS5 !== 2) && Chiaki.settings.codecLocalPS5 !== 2) ? qsTr("30 fps (Frame Generation → 60)") : currentText
-                        currentIndex: ((dialog.frameGenForces30 && Chiaki.settings.codecRemotePS5 !== 2) && Chiaki.settings.codecLocalPS5 !== 2) ? 0 : (Chiaki.settings.fpsRemotePS5 / 30) - 1
                         onActivated: (index) => Chiaki.settings.fpsRemotePS5 = (index + 1) * 30
                         visible: selectedConsole == SettingsDialog.Console.PS5
                         KeyNavigation.up: resolutionRemotePS5

@@ -161,8 +161,8 @@ if(CHIAKI_SONOMA_BUILD)
     target_compile_definitions(chiaki PRIVATE CHIAKI_SONOMA_BUILD)
     set_target_properties(chiaki PROPERTIES
         OUTPUT_NAME "Chiaki-ng-FrameGen-Sonoma"
-        MACOSX_BUNDLE_BUNDLE_NAME "Chiaki-ng FrameGen Sonoma P2.5"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "local.chiaki.sonoma-framegen-p25")
+        MACOSX_BUNDLE_BUNDLE_NAME "Chiaki-ng FrameGen Sonoma HDR 120"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "local.chiaki.sonoma-framegen-hdr120")
 endif()
 
 install(TARGETS chiaki

@@ -179,7 +179,8 @@ public:
         droppedFramesRow = makeRow(tr("dropped frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, droppedFramesValue);
         lostFramesRow = makeRow(tr("lost frames"), QColor(QStringLiteral("#ef9a9a")), titleFont, valueFont, lostFramesValue);
         fgFpsRow = makeRow(tr("scheduled fps"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgFpsValue);
-        fgGeneratedRow = makeRow(tr("generated frames"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgGeneratedValue);
+        hdrRow = makeRow(tr("HDR"), QColor(QStringLiteral("#90caf9")), titleFont, valueFont, hdrValue);
+        fgGeneratedRow = makeRow(tr("frame rates"), QColor(QStringLiteral("#a5d6a7")), titleFont, valueFont, fgGeneratedValue);
 
         outer->addWidget(panel, 0, Qt::AlignRight | Qt::AlignVCenter);
 
@@ -286,11 +287,19 @@ public:
         const bool fg = owner && owner->frameGenAvailable();
         fgFpsRow->setVisible(fg);
         fgGeneratedRow->setVisible(fg);
+        hdrRow->setVisible(owner && hasSession);
+        if (owner)
+            hdrValue->setText(owner->streamHdrInput()
+                ? (owner->streamHdrOutput() ? tr("HDR → HDR") : tr("HDR → SDR")) : tr("SDR"));
         if (fg) {
             fgFpsValue->setText(tr("%1 (+%2)")
                 .arg(owner->frameGenOutputFps(), 0, 'f', 1)
                 .arg(owner->frameGenMidFps(), 0, 'f', 1));
-            fgGeneratedValue->setText(QString::number(owner->frameGenGeneratedFrames()));
+            fgGeneratedValue->setText(tr("%1/s | input %2 | unique %3 | present %4")
+                .arg(owner->frameGenMidFps(), 0, 'f', 1)
+                .arg(owner->frameGenInputFps(), 0, 'f', 1)
+                .arg(owner->frameGenUniqueFps(), 0, 'f', 1)
+                .arg(owner->frameGenPresentedFps(), 0, 'f', 1));
         }
     }
 
@@ -306,6 +315,8 @@ private:
     QWidget *lostFramesRow = nullptr;
     QWidget *fgFpsRow = nullptr;
     QWidget *fgGeneratedRow = nullptr;
+    QWidget *hdrRow = nullptr;
+    QLabel *hdrValue = nullptr;
     QLabel *bitrateValue = nullptr;
     QLabel *queueDepthValue = nullptr;
     QLabel *pendingAgeValue = nullptr;
@@ -2223,6 +2234,41 @@ static void placebo_log_cb(void *user, pl_log_level level, const char *msg)
     }
 }
 
+static bool sameDirectVideoFrame(const AVFrame *a, const AVFrame *b)
+{
+    if (!a || a->format != b->format || a->width != b->width || a->height != b->height
+        || a->color_range != b->color_range || a->color_trc != b->color_trc
+        || a->colorspace != b->colorspace || a->color_primaries != b->color_primaries
+        || a->chroma_location != b->chroma_location
+        || a->crop_top != b->crop_top || a->crop_bottom != b->crop_bottom
+        || a->crop_left != b->crop_left || a->crop_right != b->crop_right
+        || a->nb_side_data != b->nb_side_data)
+        return false;
+    for (int i = 0; i < a->nb_side_data; ++i) {
+        const auto *left = a->side_data[i], *right = b->side_data[i];
+        if (left->type != right->type || left->size != right->size
+            || std::memcmp(left->data, right->data, left->size))
+            return false;
+    }
+    const auto format = static_cast<AVPixelFormat>(b->format);
+    const int luma_bytes = av_image_get_linesize(format, b->width, 0);
+    if (luma_bytes <= 0)
+        return false;
+    for (int y = 0; y < b->height; y += 29)
+        for (int x = 0; x < luma_bytes; x += 43)
+            if (a->data[0][y * a->linesize[0] + x] != b->data[0][y * b->linesize[0] + x])
+                return false;
+    for (int plane = 0; plane < 2; ++plane) {
+        const int bytes = av_image_get_linesize(format, b->width, plane);
+        const int rows = plane == 0 ? b->height : (b->height + 1) / 2;
+        for (int row = 0; row < rows; ++row)
+            if (std::memcmp(a->data[plane] + row * a->linesize[plane],
+                            b->data[plane] + row * b->linesize[plane], bytes))
+                return false;
+    }
+    return true;
+}
+
 static bool map_frame(pl_gpu gpu, pl_tex *tex,
                       const struct pl_source_frame *src,
                       struct pl_frame *out_frame)
@@ -2595,6 +2641,7 @@ QmlMainWindow::~QmlMainWindow()
     }
 
     drainRenderThread();
+    av_frame_free(&fg_previous_input);
 
     if (buffered_pace_thread) {
         buffered_pace_thread->stopThread();
@@ -3475,9 +3522,9 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
 }
 
 #ifdef CHIAKI_SONOMA_BUILD
-void QmlMainWindow::startOfflineFrameProbe(int width, int height, int seconds)
+void QmlMainWindow::startOfflineFrameProbe(int width, int height, int seconds, int sourceFps)
 {
-    setStreamMaxFPS(30);
+    setStreamMaxFPS(sourceFps);
     setVideoPreset(VideoPreset::Fast);
     noteLoadingTransitionComplete();
     stream_session_active.storeRelease(1);
@@ -3487,7 +3534,7 @@ void QmlMainWindow::startOfflineFrameProbe(int width, int height, int seconds)
     QElapsedTimer clock;
     clock.start();
     connect(timer, &QTimer::timeout, this,
-        [this, timer, clock, width, height, seconds, index = qint64{0}, sent = 0]() mutable {
+        [this, timer, clock, width, height, seconds, sourceFps, index = qint64{0}, sent = 0]() mutable {
             constexpr qint64 second_ns = 1000000000;
             const qint64 now_ns = clock.nsecsElapsed();
             if (now_ns >= seconds * second_ns) {
@@ -3538,14 +3585,14 @@ void QmlMainWindow::startOfflineFrameProbe(int width, int height, int seconds)
                     memset(frame->data[1] + y * frame->linesize[1], 128, width);
                 ChiakiFfmpegFrame sample = {};
                 sample.frame = frame;
-                sample.pts = index / 30.0;
-                sample.duration = 1.0 / 30.0;
+                sample.pts = index / double(sourceFps);
+                sample.duration = 1.0 / sourceFps;
                 sample.recovered = index % 300 == 151;
                 presentFrame(sample, sample.recovered ? 1 : 0);
                 ++sent;
             }
             ++index;
-            const qint64 next_ns = index * second_ns / 30;
+            const qint64 next_ns = index * second_ns / sourceFps;
             const qint64 wait_ns = qMax<qint64>(0, next_ns - clock.nsecsElapsed());
             timer->start(static_cast<int>((wait_ns + 500000) / 1000000));
         });
@@ -5240,6 +5287,8 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
         if (framegen_requested) {
             frame_interp = FrameInterpolator::create(placebo_log, placebo_vulkan, settings->GetFrameGenQuality());
             fg_low_latency = settings->GetFrameGenLowLatency();
+            fg_target_fps = settings->GetFrameGenTarget();
+            fg_source_override = settings->GetFrameGenSource();
             fg_buffer_us = fg_low_latency ? 0 : settings->GetFrameGenBufferMs() * 1000;
             fg_compute_budget_us = FrameGenDeadline::defaultComputeBudget;
             qCInfo(chiakiGui) << "Frame generation" << (frame_interp ? "enabled" : "unavailable on this device");
@@ -6637,6 +6686,17 @@ void QmlMainWindow::fgReset()
     pl_unmap_avframe(gpu, &fg_pending_real);
     fg_pending_real = {};
     fg_has_pending_real = false;
+    fg_outputs = fg_output_index = fg_fourx_cooldown = 0;
+    fg_output_step_us = 0;
+    fg_native60_cooldown = fg_native60_overruns = 0;
+    av_frame_free(&fg_previous_input);
+    fg_source_rate.reset(stream_configured_frame_interval_ms < 21.0 ? 60 : 30);
+    fg_input_fps.store(0.0);
+    fg_unique_fps.store(0.0);
+    fg_presented_fps.store(0.0);
+    fg_present_window_us = 0;
+    fg_present_window_count = 0;
+    fg_input_count = fg_unique_count = 0;
     pl_unmap_avframe(gpu, &fg_shown);
     fg_shown = {};
     fg_showing_mid = false;
@@ -6667,6 +6727,9 @@ void QmlMainWindow::fgUpdateOverlayStats(qint64 now_us)
     const double secs = elapsed_us / 1e6;
     fg_output_fps.store((fg_win_mid + fg_win_real) / secs, std::memory_order_release);
     fg_mid_fps.store(fg_win_mid / secs, std::memory_order_release);
+    fg_input_fps.store(fg_input_count / secs);
+    fg_unique_fps.store(fg_unique_count / secs);
+    fg_input_count = fg_unique_count = 0;
     fg_generated_total.fetch_add(fg_win_mid, std::memory_order_acq_rel);
     fg_win_mid = fg_win_real = 0;
     fg_win_start_us = now_us;
@@ -6711,20 +6774,45 @@ void QmlMainWindow::fgPushFrame(const struct pl_frame &frame, qint64 now_us, qin
     fg_queue_peak = std::max(fg_queue_peak, fg_queue.size());
 }
 
-bool QmlMainWindow::fgProcessDue(qint64 now_us)
+bool QmlMainWindow::fgProcessDue(qint64 now_us, bool displayFourX)
 {
     // With VSync (FIFO) every present holds the screen for a full refresh, so
     // two images in one render would hide the first: advance one image per
     // render and come back right away for the next one.
-    const bool one_per_render = present_vsync_enabled || fg_low_latency;
+    const bool one_per_render = present_vsync_enabled || fg_low_latency || fg_target_fps == 120;
     bool advanced = false;
     constexpr qint64 slack_us = 1000; // timers fire up to ~1 ms early/late
-    const qint64 half_us = static_cast<qint64>(qBound(4.0, fg_interval_ms * 0.5, 30.0) * 1000.0);
+    const int source_fps = fg_source_override ? fg_source_override : fg_source_rate.rate();
+    const qint64 half_us = 500000 / source_fps;
     for (;;) {
         if (fg_has_pending_real) {
-            if (!FrameGenDeadline::realIsDue(now_us, fg_real_due_us, slack_us,
-                                             fg_low_latency && !fg_queue.empty()))
+            const bool newer = !fg_queue.empty() && (fg_low_latency || fg_outputs == 3);
+            if (!FrameGenDeadline::realIsDue(now_us, fg_real_due_us, slack_us, newer)) {
+                const int next_index = fg_output_index + 1;
+                if (next_index >= fg_outputs)
+                    break;
+                const qint64 slot_due = fg_real_due_us - (fg_outputs - next_index) * fg_output_step_us;
+                if (now_us + slack_us < slot_due)
+                    break;
+                // Advance at most once per display slot and discard missed phases.
+                const qint64 late_slots = qMax<qint64>(0, (now_us - slot_due) / fg_output_step_us);
+                fg_output_index = qMin(fg_outputs - 1, next_index + static_cast<int>(late_slots));
+                fg_deadline_skips += fg_output_index - next_index;
+                if (late_slots && fg_outputs == 3)
+                    fg_fourx_cooldown = 45;
+                fg_shown_due_us = fg_real_due_us - (fg_outputs - fg_output_index) * fg_output_step_us;
+                meas_new_image = true;
+                fg_stat_mid++;
+                fg_win_mid++;
+                advanced = true;
                 break;
+            }
+            const int missed = fg_outputs - fg_output_index - 1;
+            if (missed > 0) {
+                fg_deadline_skips += missed;
+                if (fg_outputs == 3)
+                    fg_fourx_cooldown = 45;
+            }
             pl_unmap_avframe(placeboGpu(), &fg_shown);
             fg_shown = fg_pending_real;
             fg_shown_pts = fg_pending_real_pts;
@@ -6754,27 +6842,66 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
             fg_stat_late++;
         const struct pl_frame *a = fg_shown.num_planes > 0 ? &fg_shown : nullptr;
         const bool drain = fg_drain && a;
-        const double stream_ms = stream_configured_frame_interval_ms > 0.0
-            ? stream_configured_frame_interval_ms : 33.333;
+        const double stream_ms = 1000.0 / source_fps;
         const double pts_delta_ms = (next.pts - fg_shown_pts) * 1000.0;
         const bool discontinuity = next.recovered || (a &&
             (!std::isfinite(pts_delta_ms) || pts_delta_ms <= 0.0 || pts_delta_ms > stream_ms * 1.65));
         // Re-prime luma with the incoming real frame after recovery, a PTS gap,
         // or a FIFO drain. There is no usable midpoint for the skipped slot.
         const qint64 decision_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-        const qint64 real_due_us = fg_low_latency
-            ? FrameGenDeadline::realDue(next.in_us, static_cast<qint64>(stream_ms * 1000.0))
-            : qMax(next.due_us, now_us) + half_us;
-        const bool late_before_compute = fg_low_latency && a && !drain && !discontinuity
-            && !FrameGenDeadline::canStart(decision_us, real_due_us, fg_compute_budget_us);
+        const qint64 phase_step_us = 1000000 / fg_target_fps;
+        const qint64 anchor_us = (fg_low_latency || fg_target_fps == 120)
+            ? next.in_us + fg_buffer_us : qMax(next.due_us, now_us);
+        const bool cooling = fg_fourx_cooldown > 0;
+        if (cooling)
+            --fg_fourx_cooldown;
+        const bool protect_native60 = source_fps == 60 && fg_native60_cooldown > 0;
+        if (protect_native60)
+            --fg_native60_cooldown;
+        const int display_target = fg_target_fps == 120 && (!displayFourX || protect_native60)
+            ? 60 : fg_target_fps;
+        if (protect_native60 && fg_target_fps == 120)
+            ++fg_native60_fallbacks;
+        int count = FrameGenSourceRate::generated(source_fps, display_target, !cooling);
+        if (count == 3 && decision_us > anchor_us + phase_step_us / 2) {
+            count = 1;
+            fg_fourx_cooldown = 45;
+        }
+        if (source_fps == 30 && fg_target_fps == 120 && count == 1)
+            ++fg_p4_fallbacks;
+        // When four phases are not sustainable, a 30 FPS pair uses the 60 FPS spacing.
+        qint64 step_us = count == 3 ? phase_step_us : half_us;
+        qint64 real_due_us = anchor_us + qMax(1, count) * step_us;
+        const bool require_deadline = fg_low_latency || fg_target_fps == 120;
+        const qint64 compute_budget = qMin(fg_compute_budget_us, half_us - 3000);
+        const bool late_before_compute = require_deadline && count > 0 && a && !drain && !discontinuity
+            && !FrameGenDeadline::canStart(decision_us, real_due_us, compute_budget);
         const struct pl_frame *previous = drain || discontinuity || late_before_compute ? nullptr : a;
-        const bool midpoint = frame_interp && frame_interp->interpolate(previous, &next.frame);
-        const bool late_after_compute = fg_low_latency && midpoint
-            && !FrameGenDeadline::canSubmit(static_cast<qint64>(chiaki_time_now_monotonic_us()), real_due_us);
+        bool midpoint = false;
+        if (count > 0 && frame_interp)
+            midpoint = frame_interp->interpolate(previous, &next.frame, count);
+        else if (frame_interp)
+            frame_interp->reset();
+        const int outputs = midpoint ? frame_interp->generatedCount() : 0;
+        if (count == 3 && outputs == 1) {
+            step_us = half_us;
+            real_due_us = anchor_us + step_us;
+            fg_fourx_cooldown = 45;
+            ++fg_p4_fallbacks;
+        }
+        const qint64 after_compute = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        const bool late_after_compute = require_deadline && midpoint
+            && !FrameGenDeadline::canSubmit(after_compute, real_due_us);
         if (late_before_compute || late_after_compute)
-            ++fg_deadline_skips;
+            fg_deadline_skips += qMax(1, count);
         if (midpoint && !late_after_compute) {
-            fg_shown_due_us = next.due_us;
+            fg_outputs = outputs;
+            fg_output_step_us = step_us;
+            fg_output_index = qBound(0, static_cast<int>((after_compute - anchor_us) / step_us), outputs - 1);
+            fg_deadline_skips += fg_output_index;
+            if (fg_output_index > 0 && outputs == 3)
+                fg_fourx_cooldown = 45;
+            fg_shown_due_us = anchor_us + fg_output_index * step_us;
             fg_pending_real = next.frame;
             fg_pending_real_in_us = next.in_us;
             fg_pending_real_pts = next.pts;
@@ -6810,7 +6937,7 @@ bool QmlMainWindow::fgProcessDue(qint64 now_us)
     // Arm the next wake-up.
     qint64 next_due = 0;
     if (fg_has_pending_real)
-        next_due = fg_real_due_us;
+        next_due = fg_real_due_us - qMax(0, fg_outputs - fg_output_index - 1) * fg_output_step_us;
     else if (!fg_queue.empty())
         next_due = fg_queue.front().due_us;
     // (A due frame held back by one_per_render needs a fresh wake-up even if
@@ -6845,7 +6972,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     if (meas_new_image && frame_interp && present_vsync_enabled && fg_shown_due_us > 0 && present_us > fg_shown_due_us) {
         // Normal lag (render + GPU + wait for vblank) is under a refresh; a
         // full FIFO adds one more. Drain one slot when it stays above ~1.1.
-        const double slot_us = (stream_configured_frame_interval_ms > 0.0 ? stream_configured_frame_interval_ms : 33.333) * 500.0;
+        const double slot_us = fg_output_step_us > 0 ? fg_output_step_us : 1000000.0 / fg_target_fps;
         const double lag_us = qMin<double>(present_us - fg_shown_due_us, 100000.0);
         fg_lag_ema_us = fg_lag_ema_us * 0.9 + lag_us * 0.1;
         if (!fg_drain && fg_lag_ema_us > slot_us * 1.1) {
@@ -6854,7 +6981,29 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
         }
     }
     if (meas_new_image) {
+        const int effective_source = fg_source_override ? fg_source_override : fg_source_rate.rate();
+        if (effective_source == 60 && fg_target_fps == 120 && fg_showing_mid && fg_has_pending_real) {
+            // Use observed submission delay as a feedback signal. Repeated
+            // overruns temporarily restore native 60 FPS before retrying.
+            const bool overrun = present_us + FrameGenDeadline::renderReserve >= fg_real_due_us;
+            fg_native60_overruns = overrun ? fg_native60_overruns + 1 : 0;
+            if (fg_native60_overruns >= 4) {
+                fg_native60_cooldown = 45;
+                fg_native60_overruns = 0;
+            }
+        }
         meas_new_image = false;
+        if (meas_last_image_us > 0 && present_us > meas_last_image_us) {
+            if (!fg_present_window_us)
+                fg_present_window_us = meas_last_image_us;
+            ++fg_present_window_count;
+            const auto duration = present_us - fg_present_window_us;
+            if (duration >= 1000000) {
+                fg_presented_fps.store(fg_present_window_count * 1e6 / duration);
+                fg_present_window_us = present_us;
+                fg_present_window_count = 0;
+            }
+        }
         if (meas_last_image_us > 0 && present_us > meas_last_image_us && meas_gap_ms.size() < 4096)
             meas_gap_ms.push_back((present_us - meas_last_image_us) / 1000.0f);
         meas_last_image_us = present_us;
@@ -6886,7 +7035,8 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     // (a missed 60 fps slot with FG on, a missed 30 fps frame with FG off).
     // A stall: no new image for >= 250 ms (stream stopped / recovering).
     const double stream_ms = stream_configured_frame_interval_ms > 0.0 ? stream_configured_frame_interval_ms : 33.333;
-    const double expected_ms = frame_interp ? stream_ms * 0.5 : stream_ms;
+    const double expected_ms = frame_interp
+        ? 1000.0 / qMax(fg_source_rate.rate(), fg_target_fps) : stream_ms;
     // lost: display slots that showed no new image (a 50 ms gap at 60 fps
     // = 2 lost), stalls left out so they do not swamp the count.
     int hitches = 0, stalls = 0, lost = 0;
@@ -6909,6 +7059,11 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
              << " img_gap_max_ms=" << gap_max << " hitches=" << hitches << " stalls=" << stalls
              << " lost=" << lost << " slot_ms=" << expected_ms
              << " new_image_submit_fps=" << meas_gap_ms.size() / elapsed_s
+             << " target_fps=" << fg_target_fps << " source_cadence=" << (fg_source_override ? fg_source_override : fg_source_rate.rate())
+             << " input_fps=" << fg_input_fps.load() << " unique_fps=" << fg_unique_fps.load()
+             << " duplicates=" << fg_duplicates << " fourx_fallbacks=" << fg_p4_fallbacks
+             << " native60_fallbacks=" << fg_native60_fallbacks
+             << " hdr_source=" << fg_hdr_input.load() << " hdr_swapchain=" << fg_hdr_output.load()
              << " queue_peak=" << fg_queue_peak << " deadline_skips=" << fg_deadline_skips
              << " low_latency=" << fg_low_latency << " presents=" << meas_presents << " presents_skipped=" << fg_presents_skipped;
         if (meas_deferred)
@@ -6938,7 +7093,7 @@ void QmlMainWindow::measPresented(qint64 present_us, bool deferred)
     meas_deferred = 0;
     meas_presents = 0;
     fg_queue_peak = fg_queue.size();
-    fg_deadline_skips = 0;
+    fg_deadline_skips = fg_duplicates = fg_p4_fallbacks = fg_native60_fallbacks = 0;
     fg_presents_skipped = 0;
 }
 
@@ -7323,53 +7478,78 @@ void QmlMainWindow::render()
         bool fg_advanced = false;
         if (incoming) {
             // Frame generation for zero-copy Vulkan frames, and for software
-            // SDR NV12 frames (macOS: VideoToolbox frames transferred to
+            // SDR NV12 and HDR10 P010 frames (macOS: VideoToolbox frames transferred to
             // memory). Software frames go to their own texture set from
             // fg_sw_tex instead of the shared placebo_tex, so they can be queued.
             const bool is_hdr = incoming->color_trc == AVCOL_TRC_SMPTE2084
                 || incoming->color_trc == AVCOL_TRC_ARIB_STD_B67;
+            const bool hdr10 = incoming->format == AV_PIX_FMT_P010LE
+                && incoming->color_trc == AVCOL_TRC_SMPTE2084
+                && incoming->color_primaries == AVCOL_PRI_BT2020
+                && incoming->colorspace == AVCOL_SPC_BT2020_NCL;
+            if (fg_hdr_input.exchange(is_hdr) != is_hdr)
+                emit frameGenStatsChanged();
             const bool fg_vulkan = frame_interp && !is_hdr && incoming->format == AV_PIX_FMT_VULKAN;
-            const bool fg_sw = frame_interp && !is_hdr && !incoming->hw_frames_ctx
-                && incoming->format == AV_PIX_FMT_NV12;
+            const bool fg_sw = frame_interp && !incoming->hw_frames_ctx &&
+                ((!is_hdr && incoming->format == AV_PIX_FMT_NV12) || hdr10);
             const bool fg_frame = fg_vulkan || fg_sw;
-            if (!fg_frame && (fg_shown.num_planes > 0 || !fg_queue.empty() || fg_has_pending_real))
-                fgReset();
-            struct pl_frame mapped = {};
-            pl_avframe_params avparams = {};
-            avparams.frame = incoming;
-            if (fg_sw) {
-                avparams.tex = fg_sw_tex[fg_sw_slot].data();
-                fg_sw_slot = (fg_sw_slot + 1) % kFgSwSlots;
-            } else {
-                avparams.tex = placebo_tex.data();
+            if (fg_frame) {
+                ++fg_input_count;
+                if (fg_sw && !incoming_recovered && sameDirectVideoFrame(fg_previous_input, incoming)) {
+                    ++fg_duplicates;
+                    av_frame_free(&incoming);
+                } else {
+                    av_frame_free(&fg_previous_input);
+                    if (fg_sw)
+                        fg_previous_input = av_frame_clone(incoming);
+                    ++fg_unique_count;
+                    fg_source_rate.uniqueFrame(incoming_pts);
+                }
             }
-            if (!fg_frame) {
-                pl_unmap_avframe(placeboGpu(), &direct_frame);
-                direct_frame = {};
-            }
-            if (!pl_map_avframe_ex(placeboGpu(), &mapped, &avparams)) {
-                qCWarning(chiakiGui) << "Failed to map direct video frame";
-                pl_unmap_avframe(placeboGpu(), &mapped);
-                if (fg_frame)
+            if (incoming) {
+                if (!fg_frame && (fg_shown.num_planes > 0 || !fg_queue.empty() || fg_has_pending_real))
                     fgReset();
-                if (backend && backend->zeroCopy())
-                    backend->disableZeroCopy();
-            } else if (fg_frame) {
-                pl_unmap_avframe(placeboGpu(), &direct_frame);
-                direct_frame = {};
-                fgPushFrame(mapped, static_cast<qint64>(chiaki_time_now_monotonic_us()),
-                            incoming_in_us, incoming_pts, incoming_recovered);
-            } else {
-                direct_frame = mapped;
-                meas_new_in_us = incoming_in_us;
-                meas_new_image = true;
+                struct pl_frame mapped = {};
+                pl_avframe_params avparams = {};
+                avparams.frame = incoming;
+                if (fg_sw) {
+                    avparams.tex = fg_sw_tex[fg_sw_slot].data();
+                    fg_sw_slot = (fg_sw_slot + 1) % kFgSwSlots;
+                } else {
+                    avparams.tex = placebo_tex.data();
+                }
+                if (!fg_frame) {
+                    pl_unmap_avframe(placeboGpu(), &direct_frame);
+                    direct_frame = {};
+                }
+                if (!pl_map_avframe_ex(placeboGpu(), &mapped, &avparams)) {
+                    qCWarning(chiakiGui) << "Failed to map direct video frame";
+                    pl_unmap_avframe(placeboGpu(), &mapped);
+                    if (fg_frame)
+                        fgReset();
+                    if (backend && backend->zeroCopy())
+                        backend->disableZeroCopy();
+                } else if (fg_frame && (!is_hdr || FrameInterpolator::supportsHdr(mapped))) {
+                    pl_unmap_avframe(placeboGpu(), &direct_frame);
+                    direct_frame = {};
+                    fgPushFrame(mapped, static_cast<qint64>(chiaki_time_now_monotonic_us()),
+                                incoming_in_us, incoming_pts, incoming_recovered);
+                } else {
+                    if (fg_frame) {
+                        fgReset();
+                        pl_unmap_avframe(placeboGpu(), &direct_frame);
+                    }
+                    direct_frame = mapped;
+                    meas_new_in_us = incoming_in_us;
+                    meas_new_image = true;
+                }
+                av_frame_free(&incoming);
             }
-            av_frame_free(&incoming);
         }
         if (frame_interp && (fg_shown.num_planes > 0 || !fg_queue.empty() || fg_has_pending_real)) {
             fg_active = true;
             const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-            fg_advanced = fgProcessDue(now_us);
+            fg_advanced = fgProcessDue(now_us, refresh_rate >= 110.0);
             fgLogStats(now_us);
         }
         // With VSync (FIFO) a present that brings no new image still takes a
@@ -7386,7 +7566,7 @@ void QmlMainWindow::render()
             }
         }
         direct_render_frame = !fg_active ? direct_frame
-            : (fg_showing_mid ? *frame_interp->midFrame() : fg_shown);
+            : (fg_showing_mid ? *frame_interp->midFrame(fg_output_index) : fg_shown);
         frame_mix = {};
         frame_mix.num_frames = direct_render_frame.num_planes > 0 ? 1 : 0;
         frame_mix.frames = direct_frames;
@@ -7534,6 +7714,14 @@ void QmlMainWindow::render()
         }
     }
 
+    if (frame_mix.num_frames > 0) {
+        const pl_color_space &source_color = frame_mix.frames[0]->color;
+        const bool source_is_hdr = pl_color_transfer_is_hdr(source_color.transfer);
+        if (!target_trc && !target_prim && source_is_hdr != fg_hdr_output.load()) {
+            QMutexLocker locker(&placebo_swapchain_mutex);
+            pl_swapchain_colorspace_hint(placebo_swapchain, &source_color);
+        }
+    }
     const qint64 start_frame_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     const int queue_depth_before_start = snapshotQueueDepth();
     const bool start_frame_backlogged = pending_frame_waiting;
@@ -7935,6 +8123,14 @@ void QmlMainWindow::render()
 
     struct pl_frame target_frame = {};
     pl_frame_from_swapchain(&target_frame, &sw_frame);
+    const bool swapchain_hdr = pl_color_space_is_hdr(&sw_frame.color_space);
+    const bool old_swapchain_hdr = fg_hdr_output.exchange(swapchain_hdr);
+    if (old_swapchain_hdr != swapchain_hdr) {
+        emit frameGenStatsChanged();
+        qCInfo(chiakiGui) << "[hdr] swapchain_hdr=" << swapchain_hdr
+                          << "transfer=" << sw_frame.color_space.transfer
+                          << "primaries=" << sw_frame.color_space.primaries;
+    }
     if (target_frame.num_planes <= 0) {
         qCWarning(chiakiGui) << "Swapchain frame contains no planes, skipping render";
         close_started_frame(false);

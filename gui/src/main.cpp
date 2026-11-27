@@ -77,10 +77,10 @@ int real_main(int argc, char *argv[])
 	qRegisterMetaType<ChiakiLogLevel>();
 
 #ifdef CHIAKI_SONOMA_BUILD
-	QGuiApplication::setOrganizationName("ChiakiFrameGenSonomaP25");
-	QGuiApplication::setOrganizationDomain("local.chiaki.sonoma-framegen-p25");
-	QGuiApplication::setApplicationName("ChiakiFrameGenSonomaP25");
-	QGuiApplication::setApplicationDisplayName("Chiaki-ng FrameGen Sonoma P2.5");
+	QGuiApplication::setOrganizationName("ChiakiFrameGenSonomaHDR120");
+	QGuiApplication::setOrganizationDomain("local.chiaki.sonoma-framegen-hdr120");
+	QGuiApplication::setApplicationName("ChiakiFrameGenSonomaHDR120");
+	QGuiApplication::setApplicationDisplayName("Chiaki-ng FrameGen Sonoma HDR 120");
 #else
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
@@ -224,6 +224,10 @@ int real_main(int argc, char *argv[])
 	parser.addOption(probe_low_latency);
 	parser.addOption(probe_vsync);
 	parser.addOption(probe_buffer);
+	const QCommandLineOption probe_fps("offline-target", "Offline target FPS.", "60|120", "60");
+	const QCommandLineOption probe_source("offline-source", "Offline source FPS.", "30|60", "30");
+	parser.addOption(probe_fps);
+	parser.addOption(probe_source);
 #endif
 
 	parser.process(app);
@@ -236,13 +240,16 @@ int real_main(int argc, char *argv[])
 		bool buffer_ok = false;
 		const int buffer_ms = parser.value(probe_buffer).toInt(&buffer_ok);
 		const QString vsync = parser.value(probe_vsync);
+		const int target_fps = parser.value(probe_fps).toInt();
+		const int source_fps = parser.value(probe_source).toInt();
 		const bool small = mode == "720p-fast";
 		const bool disabled = mode == "1080p-off";
 		const bool balanced = mode == "1080p-balanced";
 		if ((!small && !disabled && !balanced && mode != "1080p-fast")
 		    || !QDir::isAbsolutePath(scratch) || !QFileInfo(scratch).isDir()
 		    || seconds < 15 || seconds > 60 || !buffer_ok || buffer_ms < 0 || buffer_ms > 50
-		    || (vsync != "on" && vsync != "off")) {
+		    || (vsync != "on" && vsync != "off")
+		    || (target_fps != 60 && target_fps != 120) || (source_fps != 30 && source_fps != 60)) {
 			qCritical("Invalid offline probe mode, duration or scratch settings directory.");
 			return 2;
 		}
@@ -255,6 +262,8 @@ int real_main(int argc, char *argv[])
 		probe_settings.SetVSyncEnabled(vsync == "on");
 		probe_settings.SetDirectFrameMapping(true);
 		probe_settings.SetFrameGenEnabled(!disabled);
+		probe_settings.SetFrameGenTarget(target_fps);
+		probe_settings.SetFrameGenSource(source_fps);
 		probe_settings.SetFrameGenQuality(balanced ? 1 : 2);
 		probe_settings.SetFrameGenLowLatency(parser.isSet(probe_low_latency));
 		probe_settings.SetFrameGenBufferMs(buffer_ms);
@@ -265,7 +274,7 @@ int real_main(int argc, char *argv[])
 			return 3;
 		}
 		window.show();
-		window.startOfflineFrameProbe(small ? 1280 : 1920, small ? 720 : 1080, seconds);
+		window.startOfflineFrameProbe(small ? 1280 : 1920, small ? 720 : 1080, seconds, source_fps);
 		return app.exec();
 	}
 #endif

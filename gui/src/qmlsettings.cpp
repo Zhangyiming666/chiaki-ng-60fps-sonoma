@@ -989,6 +989,34 @@ void QmlSettings::setDirectFrameMapping(bool enabled)
     emit directFrameMappingChanged();
 }
 
+int QmlSettings::frameGenTarget() const
+{
+    return settings->GetFrameGenEnabled() ? settings->GetFrameGenTarget() : 0;
+}
+
+void QmlSettings::setFrameGenTarget(int fps)
+{
+    if ((fps != 0 && fps != 60 && fps != 120) || fps == frameGenTarget())
+        return;
+    settings->SetFrameGenEnabled(fps != 0);
+    if (fps)
+        settings->SetFrameGenTarget(fps);
+    emit frameGenEnabledChanged();
+}
+
+int QmlSettings::frameGenSource() const
+{
+    return settings->GetFrameGenSource();
+}
+
+void QmlSettings::setFrameGenSource(int fps)
+{
+    if ((fps != 0 && fps != 30 && fps != 60) || fps == frameGenSource())
+        return;
+    settings->SetFrameGenSource(fps);
+    emit frameGenSourceChanged();
+}
+
 bool QmlSettings::frameGenEnabled() const
 {
     return settings->GetFrameGenEnabled();
@@ -2023,6 +2051,7 @@ void QmlSettings::refreshAllPlaceboKeys()
 {
     emit directFrameMappingChanged();
     emit frameGenEnabledChanged();
+    emit frameGenSourceChanged();
     emit frameGenLowLatencyChanged();
     emit frameGenBufferMsChanged();
     emit frameGenQualityChanged();

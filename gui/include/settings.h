@@ -532,6 +532,11 @@ class Settings : public QObject
 
 		// Frame generation (30 -> 60 fps optical flow interpolation, Vulkan + direct mapping only).
 		// Read when the Vulkan device is created, so changing it needs a restart.
+		int GetFrameGenTarget() const { return settings.value("settings/framegen_target", 60).toInt() == 120 ? 120 : 60; }
+		void SetFrameGenTarget(int fps) { settings.setValue("settings/framegen_target", fps == 120 ? 120 : 60); }
+		int GetFrameGenSource() const { const int fps = settings.value("settings/framegen_source", 0).toInt(); return fps == 30 || fps == 60 ? fps : 0; }
+		void SetFrameGenSource(int fps) { settings.setValue("settings/framegen_source", fps); }
+
 		bool GetFrameGenLowLatency() const { return settings.value("settings/framegen_low_latency", false).toBool(); }
 		void SetFrameGenLowLatency(bool enabled) { settings.setValue("settings/framegen_low_latency", enabled); }
 
